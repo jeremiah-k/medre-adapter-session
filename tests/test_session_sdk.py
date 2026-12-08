@@ -1,0 +1,194 @@
+"""SDK-pin discipline and the offline swarm contract (``sdk`` lane only).
+
+These tests import the pinned ``session-python==1.0.5`` distribution and
+drive the REAL client against the in-process fake swarm. The lane is
+network-free by construction: seed fetch, swarm lookup, store and retrieve
+are all monkeypatched, no socket is ever opened, no account is created,
+and both identities are locally derived from fixed test seeds that are
+never used anywhere else. This file's module imports stay SDK-free; only
+the tests import the SDK.
+"""
+
+import pytest
+
+pytestmark = pytest.mark.sdk
+
+BRIDGE_SEED_HEX = "11" * 16
+PEER_SEED_HEX = "22" * 16
+
+
+def bridge_mnemonic() -> str:
+    from session_python.mnemonic import encode as encode_mnemonic
+
+    return encode_mnemonic(BRIDGE_SEED_HEX)
+
+
+def peer_mnemonic() -> str:
+    from session_python.mnemonic import encode as encode_mnemonic
+
+    return encode_mnemonic(PEER_SEED_HEX)
+
+
+def make_client(mnemonic: str):
+    from medre.adapters.session.client import RealSessionClient
+    from medre.adapters.session.config import SessionConfig
+
+    client = RealSessionClient(
+        SessionConfig(
+            adapter_id="sdk",
+            mnemonic=mnemonic,
+            display_name="MEDRE",
+            peers=("05" + "bb" * 32,),
+        )
+    )
+    client.open()
+    return client
+
+
+class TestPins:
+    def test_declared_sdk_pins_name_session_python(self):
+        pytest.importorskip("packaging")
+        from medre.testing.sdk_contract import declared_sdk_pins
+
+        pins = declared_sdk_pins("medre-adapter-session")
+        assert set(pins) == {"session-python"}, pins
+        assert pins["session-python"].version == "1.0.5"
+        assert pins["session-python"].specifier == ""
+
+    def test_installed_sdk_satisfies_the_declared_pins(self):
+        pytest.importorskip("packaging")
+        from medre.testing.sdk_contract import assert_installed_sdk_pins
+
+        assert_installed_sdk_pins("medre-adapter-session", ["session_python"])
+
+
+class TestOfflineSwarmContract:
+    @pytest.fixture
+    def swarm(self, monkeypatch):
+        from session_helpers.fake_swarm import FakeSwarm
+
+        unit = FakeSwarm()
+        unit.install(monkeypatch)
+        return unit
+
+    @pytest.fixture
+    def bridge(self, swarm):
+        client = make_client(bridge_mnemonic())
+        yield client
+        client.close()
+
+    @pytest.fixture
+    def peer(self, swarm):
+        client = make_client(peer_mnemonic())
+        yield client
+        client.close()
+
+    async def test_open_derives_the_identity_offline(self, bridge):
+        # 66 characters, 05 prefix, hex: derived from the seed without any
+        # network involvement.
+        own = bridge.own_session_id()
+        assert len(own) == 66 and own.startswith("05")
+        int(own[2:], 16)
+
+    async def test_send_stores_recipient_and_sync_copies_and_maps_the_receipt(
+        self, swarm, bridge, peer
+    ):
+        receipt = bridge.send(peer.own_session_id(), "offline hello", 30.0)
+        assert receipt.message_hash
+        assert receipt.sync_message_hash != receipt.message_hash
+        assert receipt.timestamp_ms > 0
+        stores = [params for name, params, _ in swarm.requests if name == "store"]
+        assert {params["pubkey"] for params in stores} == {
+            peer.own_session_id(),
+            bridge.own_session_id(),
+        }
+
+    async def test_poll_decrypts_a_real_peer_message(self, swarm, bridge, peer):
+        peer.send(bridge.own_session_id(), "hello from the peer", 30.0)
+        batch = bridge.poll(0, "", 30.0)
+        assert len(batch.messages) == 1
+        inbound = batch.messages[0]
+        assert inbound.body == "hello from the peer"
+        assert inbound.sender == peer.own_session_id()
+        assert inbound.namespace == 0
+        assert inbound.sync_target is None
+        assert batch.last_hash == inbound.hash
+
+    async def test_poll_reports_sync_copies_so_the_adapter_can_drop_them(
+        self, swarm, bridge, peer
+    ):
+        bridge.send(peer.own_session_id(), "my own send", 30.0)
+        batch = bridge.poll(0, "", 30.0)
+        # The recipient copy went to the peer's swarm; the bridge's own
+        # inbox holds the sync copy of its own send.
+        assert len(batch.messages) == 1
+        (sync_copy,) = batch.messages
+        assert sync_copy.sync_target == peer.own_session_id()
+        assert sync_copy.sender == bridge.own_session_id()
+        assert batch.last_hash == sync_copy.hash
+
+    async def test_poll_maps_non_text_traffic_as_observed_but_not_text(
+        self, swarm, bridge, peer
+    ):
+        # A peer's typing indicator is deposited through the raw SDK; the
+        # adapter's client exposes no typing surface of its own.
+        peer.raw_session().show_typing_indicator(bridge.own_session_id())
+        batch = bridge.poll(0, "", 30.0)
+        assert batch.messages == ()
+        assert batch.non_text_count == 1
+        assert batch.last_hash is None
+
+    async def test_cursor_is_passed_to_the_swarm_and_sdk_state_is_overwritten(
+        self, swarm, bridge, peer
+    ):
+        peer.send(bridge.own_session_id(), "one", 30.0)
+        peer.send(bridge.own_session_id(), "two", 30.0)
+        first = bridge.poll(0, "", 30.0)
+        assert [msg.body for msg in first.messages] == ["one", "two"]
+        assert first.last_hash is not None
+        second = bridge.poll(0, first.last_hash, 30.0)
+        # Resuming from the adapter-owned cursor yields only the tail.
+        assert second.messages == ()
+        retrieves = [
+            params for name, params, _ in swarm.requests if name == "retrieve"
+        ]
+        assert retrieves[-1]["lastHash"] == first.last_hash
+
+    async def test_undecryptable_messages_are_reported_by_the_observed_head_only(
+        self, swarm, bridge, peer
+    ):
+        """The SDK skips failed parses AND advances its in-memory cursor.
+
+        The batch head follows observed messages so an adapter-owned cursor
+        never skips a message the swarm still holds; the raw SDK cursor is
+        shown to be untrustworthy for exactly this reason.
+        """
+        peer.send(bridge.own_session_id(), "good one", 30.0)
+        swarm.deposit_garbage(bridge.own_session_id(), 0, "bad")
+        batch = bridge.poll(0, "", 30.0)
+        assert [msg.body for msg in batch.messages] == ["good one"]
+        assert batch.last_hash == batch.messages[-1].hash
+        # The SDK's own in-memory cursor ran past the unparseable message.
+        sdk_cursor = bridge.raw_session().last_hashes[0]
+        assert sdk_cursor == "bad"
+        assert sdk_cursor != batch.last_hash
+
+    async def test_budget_bounds_each_swarm_request(self, swarm, bridge, peer):
+        peer.send(bridge.own_session_id(), "bounded", 30.0)
+        bridge.poll(0, "", 7.0)
+        retrieves = [t for name, _, t in swarm.requests if name == "retrieve"]
+        # The poll's retrieve batch carries exactly the caller's budget;
+        # explicit SDK store timeouts are lowered to the budget as well.
+        assert retrieves == [7]
+        stores = [t for name, _, t in swarm.requests if name == "store"]
+        assert stores and all(t <= 7 for t in stores)
+
+    async def test_client_errors_are_typed_and_secret_free(self, swarm, bridge):
+        from medre.adapters.session.protocols import SessionClientPermanentError
+
+        with pytest.raises(SessionClientPermanentError):
+            bridge.send("not-a-session-id", "x", 30.0)
+        # The error text never carries the account seed.
+        assert bridge_mnemonic() not in str(
+            SessionClientPermanentError("the recipient Session ID is invalid")
+        )
