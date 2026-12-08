@@ -173,7 +173,9 @@ class RealSessionClient(SessionClient):
 
         def __enter__(self) -> None:
             def bounded(snode, requests_list, timeout: int = 10, method: str = "batch"):
-                effective = self._budget if timeout is None else min(timeout, self._budget)
+                effective = (
+                    self._budget if timeout is None else min(timeout, self._budget)
+                )
                 return self._original(
                     snode=snode,
                     requests_list=requests_list,

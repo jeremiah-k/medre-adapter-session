@@ -4,14 +4,13 @@ import subprocess
 import sys
 
 import pytest
+from conftest import PEER
 from medre.core.contracts import AdapterPermanentError
 from medre.core.events import EventKind
 from medre.core.rendering.renderer import RenderingResult
 
 from medre.adapters.session.fake import FakeSessionAdapter
 from medre.adapters.session.plugin import adapter_spec, sample_config
-
-from conftest import PEER
 
 SDK_FREE_MODULES = (
     "medre.adapters.session.config",

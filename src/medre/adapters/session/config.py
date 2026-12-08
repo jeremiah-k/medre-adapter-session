@@ -32,7 +32,9 @@ def parse_session_id(value: object) -> str:
     so two spellings of the same ID can never alias past this key.
     """
     if not isinstance(value, str) or SESSION_ID_PATTERN.fullmatch(value) is None:
-        raise ValueError("expected a Session ID such as '05' followed by 64 hex characters")
+        raise ValueError(
+            "expected a Session ID such as '05' followed by 64 hex characters"
+        )
     return value
 
 
@@ -136,7 +138,9 @@ class SessionConfig:
                     f"{seen_keys[key]} and {peer} both fold to {key}"
                 )
             seen_keys[key] = peer
-        if isinstance(self.display_name, bool) or not isinstance(self.display_name, str):
+        if isinstance(self.display_name, bool) or not isinstance(
+            self.display_name, str
+        ):
             raise ValueError("display_name must be a string")
         if not isinstance(self.mnemonic, str):
             raise ValueError("mnemonic must be a string")
@@ -149,7 +153,11 @@ class SessionConfig:
             raise ValueError("namespaces must contain at least one integer")
         seen_namespaces: set[int] = set()
         for namespace in namespaces:
-            if isinstance(namespace, bool) or type(namespace) is not int or namespace < 0:
+            if (
+                isinstance(namespace, bool)
+                or type(namespace) is not int
+                or namespace < 0
+            ):
                 raise ValueError("namespaces entries must be nonnegative integers")
             if namespace in seen_namespaces:
                 raise ValueError("namespaces contains a namespace twice")
@@ -231,6 +239,10 @@ class SessionConfig:
             rows[0].append({"name": "proxy", "value": self.proxy})
         if sdk_version:
             rows[0].append(
-                {"name": "session_python_version", "value": sdk_version, "label": "session-python"}
+                {
+                    "name": "session_python_version",
+                    "value": sdk_version,
+                    "label": "session-python",
+                }
             )
         return {"rows": rows}

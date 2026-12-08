@@ -3,6 +3,7 @@
 import dataclasses
 
 import pytest
+from conftest import PEER, PEER_OTHER, PEER_UPPER, make_config
 from medre.config.routes import RouteDestinationConfig
 
 from medre.adapters.session.config import (
@@ -12,16 +13,22 @@ from medre.adapters.session.config import (
     parse_session_id,
 )
 
-from conftest import PEER, PEER_OTHER, PEER_UPPER, make_config
-
 
 class TestAddressValidation:
     def test_accepts_a_well_formed_session_id(self):
         assert parse_session_id(PEER) == PEER
 
     def test_rejects_non_strings_and_wrong_shapes(self):
-        for bad in (None, 42, "", "05", "05zz" + "aa" * 30, "0500" + "aa" * 30,
-                    "ab" * 33, PEER + "aa"):
+        for bad in (
+            None,
+            42,
+            "",
+            "05",
+            "05zz" + "aa" * 30,
+            "0500" + "aa" * 30,
+            "ab" * 33,
+            PEER + "aa",
+        ):
             with pytest.raises(ValueError):
                 parse_session_id(bad)
 
@@ -90,7 +97,9 @@ class TestConfigShape:
             with pytest.raises(ValueError):
                 make_config(**{name: -1.0}).validate()
         with pytest.raises(ValueError):
-            make_config(poll_max_delay_seconds=1.0, poll_interval_seconds=2.0).validate()
+            make_config(
+                poll_max_delay_seconds=1.0, poll_interval_seconds=2.0
+            ).validate()
 
     def test_max_text_bytes_is_range_checked(self):
         with pytest.raises(ValueError):

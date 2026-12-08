@@ -98,9 +98,7 @@ async def test_projected_source_renders_origin_code_with_label(
     config, render_context, monkeypatch
 ):
     renderer = make_renderer(config, monkeypatch)
-    result = await render(
-        renderer, render_context(source_origin_label="MatrixRoom")
-    )
+    result = await render(renderer, render_context(source_origin_label="MatrixRoom"))
     assert result.metadata["relay_prefix_template"] == "[MA] {sender}/{origin_label}: "
     assert result.metadata["relay_prefix_rendered"].endswith("River/MatrixRoom: ")
 
@@ -136,21 +134,19 @@ async def test_empty_text_is_refused(config, render_context):
         await render(renderer, render_context(), event)
 
 
-async def test_explicit_empty_relay_prefix_disables_attribution(
-    config, render_context
-):
+async def test_explicit_empty_relay_prefix_disables_attribution(config, render_context):
     from medre.adapters.session.config import SessionConfig
 
-    plain = SessionConfig(
-        adapter_id=TARGET, peers=config.peers, relay_prefix=""
-    )
+    plain = SessionConfig(adapter_id=TARGET, peers=config.peers, relay_prefix="")
     renderer = make_renderer(plain)
     result = await render(renderer, render_context())
     assert result.payload["text"] == "Hello from Matrix"
     assert "relay_prefix_rendered" not in result.metadata
 
 
-async def test_custom_relay_prefix_template_applies(config, render_context, monkeypatch):
+async def test_custom_relay_prefix_template_applies(
+    config, render_context, monkeypatch
+):
     from medre.adapters.session.config import SessionConfig
 
     custom = SessionConfig(

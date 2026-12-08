@@ -8,20 +8,18 @@ in this lane and no network I/O exists.
 import asyncio
 
 import pytest
+from conftest import PEER, make_config
 from medre.core.contracts.adapter import AdapterSendError
+from session_helpers.async_utils import wait_until
+from session_helpers.fake_client import FakeSessionClient, message, receipt
 
 from medre.adapters.session.config import SessionConfig
 from medre.adapters.session.protocols import (
     PollBatch,
     SendCancelled,
-    SendReceipt,
     SessionClientPermanentError,
 )
 from medre.adapters.session.session import AMBIGUOUS_SEND_WORDING, SessionTransport
-
-from conftest import PEER, PEER_OTHER, make_config
-from session_helpers.async_utils import wait_until
-from session_helpers.fake_client import FakeSessionClient, message, receipt
 
 
 class Batches:
@@ -98,9 +96,7 @@ class TestLifecycle:
         with pytest.raises(AdapterSendError):
             await transport.send(PEER, "after stop")
 
-    async def test_open_failure_fails_startup_without_leaking_the_worker(
-        self, batches
-    ):
+    async def test_open_failure_fails_startup_without_leaking_the_worker(self, batches):
         def broken_factory():
             broken = FakeSessionClient()
 
@@ -116,7 +112,9 @@ class TestLifecycle:
             connect_timeout_seconds=1.0,
         )
         transport = SessionTransport(
-            config, batches, client_factory=broken_factory,
+            config,
+            batches,
+            client_factory=broken_factory,
             cursor_provider=lambda ns: "",
         )
         with pytest.raises(SessionClientPermanentError):
@@ -137,7 +135,8 @@ class TestBoundedPolling:
             poll_timeout_seconds=1.5,
         )
         transport = SessionTransport(
-            config, batches,
+            config,
+            batches,
             client_factory=lambda: client,
             cursor_provider=lambda ns: cursors.get(ns, ""),
         )
@@ -149,9 +148,7 @@ class TestBoundedPolling:
         assert all(timeout == 1.5 for _, _, timeout in client.poll_calls)
         await stop_cleanly(transport)
 
-    async def test_batches_bridge_onto_the_loop_for_admission(
-        self, client, batches
-    ):
+    async def test_batches_bridge_onto_the_loop_for_admission(self, client, batches):
         client.script_poll(0, (message("hash-1", body="one"),), last_hash="hash-1")
         config = make_config(
             poll_interval_seconds=0.05,
@@ -160,7 +157,8 @@ class TestBoundedPolling:
             poll_timeout_seconds=1.5,
         )
         transport = SessionTransport(
-            config, batches,
+            config,
+            batches,
             client_factory=lambda: client,
             cursor_provider=lambda ns: "",
         )
@@ -168,7 +166,7 @@ class TestBoundedPolling:
         await wait_until(lambda: batches.hashes() == ["hash-1"])
         await stop_cleanly(transport)
         # The bridge delivers every message of the batch, not just the head.
-        (namespace, batch) = batches.items[0]
+        namespace, batch = batches.items[0]
         assert namespace == 0
         assert batch.last_hash == "hash-1"
 
@@ -184,7 +182,8 @@ class TestBoundedPolling:
             poll_timeout_seconds=1.5,
         )
         transport = SessionTransport(
-            config, batches,
+            config,
+            batches,
             client_factory=lambda: client,
             cursor_provider=lambda ns: "",
         )
@@ -212,7 +211,8 @@ class TestBoundedPolling:
             poll_timeout_seconds=0.1,
         )
         transport = SessionTransport(
-            config, batches,
+            config,
+            batches,
             client_factory=lambda: client,
             cursor_provider=lambda ns: "",
             watch_grace_seconds=0.1,
@@ -241,7 +241,8 @@ class TestSends:
             send_timeout_seconds=1.5,
         )
         transport = SessionTransport(
-            config, batches,
+            config,
+            batches,
             client_factory=lambda: client,
             cursor_provider=lambda ns: "",
         )
@@ -260,7 +261,8 @@ class TestSends:
             send_timeout_seconds=1.5,
         )
         transport = SessionTransport(
-            config, batches,
+            config,
+            batches,
             client_factory=lambda: client,
             cursor_provider=lambda ns: "",
         )
@@ -284,7 +286,8 @@ class TestSends:
             send_timeout_seconds=5.0,
         )
         transport = SessionTransport(
-            config, batches,
+            config,
+            batches,
             client_factory=lambda: client,
             cursor_provider=lambda ns: "",
             send_drain_seconds=2.0,
@@ -311,7 +314,8 @@ class TestSends:
             send_timeout_seconds=0.15,
         )
         transport = SessionTransport(
-            config, batches,
+            config,
+            batches,
             client_factory=lambda: client,
             cursor_provider=lambda ns: "",
             send_drain_seconds=0.05,
@@ -340,7 +344,8 @@ class TestStopOwnership:
             send_timeout_seconds=5.0,
         )
         transport = SessionTransport(
-            config, batches,
+            config,
+            batches,
             client_factory=lambda: client,
             cursor_provider=lambda ns: "",
         )

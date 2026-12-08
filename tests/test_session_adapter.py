@@ -7,7 +7,9 @@ for core's admission and checkpoint stores.
 
 import asyncio
 import logging
+
 import pytest
+from conftest import NOW, PEER, PEER_OTHER, TEST_MNEMONIC, make_config
 from medre.core.contracts import (
     AdapterContext,
     DuplicateEventError,
@@ -22,12 +24,6 @@ from medre.core.events.delivery import DeliveryAttemptProvenance
 from medre.core.ingress import AdmissionResult
 from medre.core.rendering.renderer import RenderingResult
 from medre.core.supervision.diagnostic_contract import COMMON_DIAGNOSTIC_KEYS
-
-from medre.adapters.session.adapter import SessionAdapter
-from medre.adapters.session.config import SessionConfig
-from medre.adapters.session.session import SessionTransport
-
-from conftest import NOW, PEER, PEER_OTHER, TEST_MNEMONIC, make_config
 from session_helpers.async_utils import wait_until
 from session_helpers.fake_client import (
     OWN_ID,
@@ -35,6 +31,10 @@ from session_helpers.fake_client import (
     message,
     receipt,
 )
+
+from medre.adapters.session.adapter import SessionAdapter
+from medre.adapters.session.config import SessionConfig
+from medre.adapters.session.session import SessionTransport
 
 
 class DurableSeams:
@@ -206,7 +206,7 @@ class TestLifecycle:
     async def test_checkpoint_of_a_different_account_is_permanent(self, harness):
         harness.seams.checkpoints["session:session-test:ns0"] = (
             "some-hash",
-            '{"account": "05' + 'ff' * 32 + '"}',
+            '{"account": "05' + "ff" * 32 + '"}',
         )
         with pytest.raises(AdapterPermanentError, match="account"):
             await harness.start()
@@ -254,7 +254,9 @@ class TestAdmissionAndCursors:
             last_hash="sw-2",
         )
         await harness.wait_admitted(2)
-        assert all(provenance == "recovered" for _, provenance in harness.seams.admitted)
+        assert all(
+            provenance == "recovered" for _, provenance in harness.seams.admitted
+        )
         assert harness.checkpoint(0) is not None
         cursor, metadata_json = harness.checkpoint(0)
         assert cursor == "sw-2"
@@ -275,9 +277,7 @@ class TestAdmissionAndCursors:
         self, harness
     ):
         await harness.start()
-        harness.seams.raise_duplicate = (
-            f"session:session-test:{PEER}:dup-1"
-        )
+        harness.seams.raise_duplicate = f"session:session-test:{PEER}:dup-1"
         harness.client.script_poll(
             0, (message("dup-1"), message("dup-2")), last_hash="dup-2"
         )
@@ -291,7 +291,9 @@ class TestAdmissionAndCursors:
         await harness.start()
         harness.seams.force_duplicate_result = "all"
         harness.client.script_poll(0, (message("dup-9"),), last_hash="dup-9")
-        await wait_until(lambda: harness.adapter.diagnostics()["duplicate_inbound"] >= 1)
+        await wait_until(
+            lambda: harness.adapter.diagnostics()["duplicate_inbound"] >= 1
+        )
         await wait_until(lambda: harness.checkpoint(0) is not None)
         await harness.stop()
 
@@ -316,9 +318,7 @@ class TestAdmissionAndCursors:
         assert len(harness.seams.admitted) == 1
         await harness.stop()
 
-    async def test_sync_copies_own_echoes_and_foreign_peers_are_filtered(
-        self, harness
-    ):
+    async def test_sync_copies_own_echoes_and_foreign_peers_are_filtered(self, harness):
         await harness.start()
         harness.client.script_poll(
             0,
@@ -343,15 +343,15 @@ class TestAdmissionAndCursors:
         # the client reports them observed-but-not-text; the batch has no
         # text head, so the cursor stays and the traffic is only counted.
         harness.client.script_poll(0, (), last_hash=None, non_text=3)
-        await wait_until(
-            lambda: harness.adapter.diagnostics()["filtered_inbound"] >= 3
-        )
+        await wait_until(lambda: harness.adapter.diagnostics()["filtered_inbound"] >= 3)
         assert harness.seams.admitted == []
         assert harness.checkpoint(0) is None
         await harness.stop()
 
 
-def rendering(text="hello", channel=PEER, provenance: DeliveryAttemptProvenance | None = None):
+def rendering(
+    text="hello", channel=PEER, provenance: DeliveryAttemptProvenance | None = None
+):
     return RenderingResult(
         event_id="evt-1",
         target_adapter="session-test",
@@ -374,9 +374,7 @@ PROVENANCE = DeliveryAttemptProvenance(
 
 
 class TestDelivery:
-    async def test_deliver_reports_the_swarm_receipt_as_remote_service(
-        self, harness
-    ):
+    async def test_deliver_reports_the_swarm_receipt_as_remote_service(self, harness):
         await harness.start()
         harness.client.script_send(receipt("out-1"))
         result = await harness.adapter.deliver(rendering())
@@ -412,7 +410,9 @@ class TestDelivery:
     async def test_cancelled_delivery_reports_the_settled_handoff(self, harness):
         await harness.start()
         harness.client.script_send(receipt("late-out-1"), delay=0.5)
-        sender = asyncio.create_task(harness.adapter.deliver(rendering(provenance=PROVENANCE)))
+        sender = asyncio.create_task(
+            harness.adapter.deliver(rendering(provenance=PROVENANCE))
+        )
         await asyncio.sleep(0.05)
         sender.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -424,9 +424,7 @@ class TestDelivery:
         assert feedback.attempt_provenance == PROVENANCE
         await harness.stop()
 
-    async def test_cancelled_delivery_without_provenance_reports_nothing(
-        self, harness
-    ):
+    async def test_cancelled_delivery_without_provenance_reports_nothing(self, harness):
         await harness.start()
         harness.client.script_send(receipt("late-out-2"), delay=0.5)
         sender = asyncio.create_task(harness.adapter.deliver(rendering()))

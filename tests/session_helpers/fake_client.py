@@ -94,9 +94,7 @@ class FakeSessionClient:
             messages=messages, last_hash=last_hash, non_text_count=non_text
         )
 
-    def send(
-        self, peer: str, text: str, timeout_seconds: float
-    ) -> SendReceipt:
+    def send(self, peer: str, text: str, timeout_seconds: float) -> SendReceipt:
         self.send_calls.append((peer, text, timeout_seconds))
         if not self._send_scripts:
             raise SessionClientError("no scripted send outcome")
@@ -129,7 +127,9 @@ def message(
     )
 
 
-def receipt(hash_: str = "sent-hash-1", timestamp_ms: int = 1765150001000) -> SendReceipt:
+def receipt(
+    hash_: str = "sent-hash-1", timestamp_ms: int = 1765150001000
+) -> SendReceipt:
     return SendReceipt(
         message_hash=hash_,
         sync_message_hash=hash_ + "-sync",

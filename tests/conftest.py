@@ -7,9 +7,9 @@ from datetime import UTC, datetime
 import pytest
 from medre.core.contracts.adapter import AdapterContext
 from medre.core.rendering.renderer import RenderingContext
+from session_helpers.fake_client import PEER_ID
 
 from medre.adapters.session.config import SessionConfig
-from session_helpers.fake_client import PEER_ID
 
 NOW = datetime(2026, 12, 8, tzinfo=UTC)
 

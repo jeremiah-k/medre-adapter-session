@@ -149,9 +149,7 @@ class TestOfflineSwarmContract:
         second = bridge.poll(0, first.last_hash, 30.0)
         # Resuming from the adapter-owned cursor yields only the tail.
         assert second.messages == ()
-        retrieves = [
-            params for name, params, _ in swarm.requests if name == "retrieve"
-        ]
+        retrieves = [params for name, params, _ in swarm.requests if name == "retrieve"]
         assert retrieves[-1]["lastHash"] == first.last_hash
 
     async def test_undecryptable_messages_are_reported_by_the_observed_head_only(

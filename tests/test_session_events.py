@@ -2,7 +2,9 @@
 
 from datetime import UTC, datetime
 
+from conftest import NOW, PEER
 from medre.core.events.kinds import EventKind
+from session_helpers.fake_client import OWN_ID, message
 
 from medre.adapters.session.events import (
     attribution,
@@ -10,9 +12,6 @@ from medre.adapters.session.events import (
     namespace,
     versioned,
 )
-
-from conftest import NOW, PEER
-from session_helpers.fake_client import OWN_ID, message
 
 
 def event_for(hash_: str = "swarm-hash-1", **overrides):
@@ -53,9 +52,7 @@ class TestMapping:
 
     def test_millisecond_timestamps_convert_exactly(self):
         stamp = message("h", timestamp_ms=1765150000123)
-        event = message_event(
-            "session-test", peer=PEER, msg=stamp, timestamp=None
-        )
+        event = message_event("session-test", peer=PEER, msg=stamp, timestamp=None)
         assert event.timestamp == datetime.fromtimestamp(1765150000.123, tz=UTC)
         assert event.timestamp.microsecond == 123000
 

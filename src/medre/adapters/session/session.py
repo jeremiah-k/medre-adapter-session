@@ -263,7 +263,7 @@ class SessionTransport:
                         result = client.own_session_id()
                     else:
                         result = self._run_job(client, job)
-                except Exception as exc:  # noqa: BLE001 - the worker owns errors
+                except Exception as exc:
                     self._settle(job, None, exc)
                 else:
                     self._settle(job, result, None)
@@ -323,7 +323,11 @@ class SessionTransport:
 
     def _submit(self, kind: str, args: tuple) -> asyncio.Future:
         loop = self._loop
-        if loop is None or self._phase in (_Phase.STOPPING, _Phase.STOPPED, _Phase.ABANDONED):
+        if loop is None or self._phase in (
+            _Phase.STOPPING,
+            _Phase.STOPPED,
+            _Phase.ABANDONED,
+        ):
             raise AdapterSendError("Session transport is not accepting work")
         job = _Job(kind, args)
         future = loop.create_future()
@@ -356,7 +360,10 @@ class SessionTransport:
             try:
                 batch = await asyncio.wait_for(
                     asyncio.shield(
-                        self._submit("poll", (namespace, cursor, self.config.poll_timeout_seconds))
+                        self._submit(
+                            "poll",
+                            (namespace, cursor, self.config.poll_timeout_seconds),
+                        )
                     ),
                     self.config.poll_timeout_seconds + self._watch_grace,
                 )
@@ -393,9 +400,7 @@ class SessionTransport:
     def _backoff_delay(self) -> float:
         """Bounded exponential backoff with +-25 percent jitter."""
         delay = min(self._backoff, self.config.poll_max_delay_seconds)
-        self._backoff = min(
-            self._backoff * 2, self.config.poll_max_delay_seconds
-        )
+        self._backoff = min(self._backoff * 2, self.config.poll_max_delay_seconds)
         return max(0.05, delay * self._rng.uniform(0.75, 1.25))
 
     async def _sleep_responsive(self, delay: float) -> None:
@@ -451,7 +456,9 @@ class SessionTransport:
             # transient mapping here would retry a delivery that can never
             # succeed.
             self.sends += 1
-            raise AdapterPermanentError("Session rejected the send permanently") from None
+            raise AdapterPermanentError(
+                "Session rejected the send permanently"
+            ) from None
         except SessionClientError:
             self.sends += 1
             raise AdapterSendError("Session send failed") from None
@@ -517,9 +524,7 @@ class SessionTransport:
         if remaining <= 0:
             return False
         try:
-            await asyncio.wait_for(
-                asyncio.to_thread(self._exited.wait), remaining
-            )
+            await asyncio.wait_for(asyncio.to_thread(self._exited.wait), remaining)
         except TimeoutError:
             return False
         return True
@@ -528,7 +533,7 @@ class SessionTransport:
         self._retire.set()
         if self._poll_task is not None and not self._poll_task.done():
             self._poll_task.cancel()
-        loop = asyncio.get_running_loop()
+        asyncio.get_running_loop()
         await asyncio.wait_for(asyncio.to_thread(self._exited.wait), 5.0)
 
     # --- observations -------------------------------------------------------

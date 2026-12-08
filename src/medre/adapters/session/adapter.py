@@ -39,12 +39,12 @@ from medre.core.supervision.diagnostic_contract import COMMON_DIAGNOSTIC_KEYS
 
 from medre.adapters.session.config import SessionConfig
 from medre.adapters.session.events import message_event
+from medre.adapters.session.profile import CAPABILITIES, VERSION
 from medre.adapters.session.protocols import (
     PollBatch,
     SendCancelled,
     SendReceipt,
 )
-from medre.adapters.session.profile import CAPABILITIES, VERSION
 
 if TYPE_CHECKING:
     from medre.core.rendering.renderer import RenderingResult
@@ -105,9 +105,7 @@ class SessionAdapter(AdapterContract):
             or ctx.load_checkpoint is None
             or ctx.commit_checkpoint is None
         ):
-            raise RuntimeError(
-                "Session requires MEDRE durable ingress and checkpoints"
-            )
+            raise RuntimeError("Session requires MEDRE durable ingress and checkpoints")
         self.ctx = ctx
         self._mark_started(ctx)
         # Load the durable cursors before the transport polls anything.
@@ -205,9 +203,7 @@ class SessionAdapter(AdapterContract):
         own = self._own_id
         self._filtered_inbound += batch.non_text_count
         for msg in batch.messages:
-            if own is not None and (
-                msg.sync_target is not None or msg.sender == own
-            ):
+            if own is not None and (msg.sync_target is not None or msg.sender == own):
                 # Sync copies are echoes of this account's own sends.
                 self._filtered_inbound += 1
                 self._sync_inbound += 1
@@ -267,9 +263,7 @@ class SessionAdapter(AdapterContract):
     async def health_check(self) -> AdapterInfo:
         transport = self._transport
         health = transport.health_snapshot() if transport is not None else "unknown"
-        capabilities = replace(
-            CAPABILITIES, max_text_bytes=self._config.max_text_bytes
-        )
+        capabilities = replace(CAPABILITIES, max_text_bytes=self._config.max_text_bytes)
         return AdapterInfo(
             self.adapter_id,
             self.platform,

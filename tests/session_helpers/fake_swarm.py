@@ -25,7 +25,9 @@ class FakeSwarm:
 
     # --- fixtures -------------------------------------------------------
 
-    def deposit_garbage(self, pubkey: str, namespace: int = 0, hash_: str = "bad") -> None:
+    def deposit_garbage(
+        self, pubkey: str, namespace: int = 0, hash_: str = "bad"
+    ) -> None:
         """Store an undecryptable message, the SDK's silent-skip case."""
         inbox = self.inboxes.setdefault(pubkey, {})
         inbox.setdefault(namespace, []).append(
@@ -57,7 +59,9 @@ class FakeSwarm:
 
     # --- request handling ---------------------------------------------------
 
-    def _batch_request(self, network_self, snode, requests_list, timeout=10, method="batch"):
+    def _batch_request(
+        self, network_self, snode, requests_list, timeout=10, method="batch"
+    ):
         results = []
         for sub in requests_list:
             name = sub["method"]
