@@ -1,0 +1,23 @@
+# Session adapter prototype: bounded text-only first cut
+
+- Add the `medre.adapters.session` package: declarative plugin entry point
+  with the `session_id` destination kind, SDK-free `SessionConfig` with a
+  required peer allowlist and a secret account seed, canonical mapping by
+  swarm message hash, durable ingress with adapter-owned per-namespace
+  cursors and checkpoints, the single-SDK-worker transport with the
+  stalled-poll bound and the ambiguous-send classification, the relay
+  attribution renderer, the network-free fake, and the stopped-state
+  declaration.
+- First-cut limits: plain text to allowlisted one-to-one peers only. No
+  groups, attachments, replies, reactions, read receipts, typing
+  indicators, edits, or deletes. No account creation and no live tier; the
+  adapter never contacts Session in any test.
+- The transport posture is stated plainly: session-python 1.0.5 makes
+  direct storage-node RPCs with certificate verification disabled plus
+  plain-HTTP seed and file requests; official clients use onion requests;
+  the proxy option is a network option, not the official routing design;
+  no anonymity claim is made.
+- Runtime dependencies are `medre>=0.3.2` and `session-python==1.0.5`.
+- CI runs the SDK-free lane (`pytest -m "not sdk"` with released medre and
+  no SDK installed) and the sdk lane against session-python 1.0.5, offline
+  against the in-process fake swarm.

@@ -1,0 +1,32 @@
+runtime:
+  name: matrix-session
+
+storage:
+  backend: sqlite
+
+adapters:
+  matrix:
+    matrix_bridge:
+      homeserver: "https://matrix.example.org"
+      user_id: "@medre:example.org"
+      room_allowlist:
+        - "!room:example.org"
+      encryption_mode: plaintext
+  session:
+    session_bridge:
+      peers:
+        - "05aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+routes:
+  matrix_session:
+    source_adapters:
+      - matrix_bridge
+    dest_adapters:
+      - session_bridge
+    source_room: "!room:example.org"
+    dest_destination:
+      kind: session_id
+      destination_hash: "05aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    directionality: bidirectional
+    policy:
+      allowed_event_types: [message.created, message.text]
