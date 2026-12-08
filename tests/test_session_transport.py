@@ -1,0 +1,361 @@
+"""The single SDK worker: bounded polling, cursor flow, sends, stop.
+
+These tests bind the transport to the scripted
+:class:`~session_helpers.fake_client.FakeSessionClient`; no SDK is present
+in this lane and no network I/O exists.
+"""
+
+import asyncio
+
+import pytest
+from medre.core.contracts.adapter import AdapterSendError
+
+from medre.adapters.session.config import SessionConfig
+from medre.adapters.session.protocols import (
+    PollBatch,
+    SendCancelled,
+    SendReceipt,
+    SessionClientPermanentError,
+)
+from medre.adapters.session.session import AMBIGUOUS_SEND_WORDING, SessionTransport
+
+from conftest import PEER, PEER_OTHER, make_config
+from session_helpers.async_utils import wait_until
+from session_helpers.fake_client import FakeSessionClient, message, receipt
+
+
+class Batches:
+    """Collects bridged poll batches on the loop."""
+
+    def __init__(self):
+        self.items: list[tuple[int, PollBatch]] = []
+
+    async def __call__(self, namespace: int, batch: PollBatch) -> None:
+        self.items.append((namespace, batch))
+
+    def hashes(self) -> list[str]:
+        return [msg.hash for _, batch in self.items for msg in batch.messages]
+
+
+@pytest.fixture
+def client():
+    return FakeSessionClient()
+
+
+@pytest.fixture
+def batches():
+    return Batches()
+
+
+def make_transport(
+    config: SessionConfig | None = None,
+    client: FakeSessionClient | None = None,
+    batches: Batches | None = None,
+    cursors: dict[int, str] | None = None,
+    **kwargs,
+) -> SessionTransport:
+    config = config or make_config(
+        poll_interval_seconds=0.05,
+        poll_max_delay_seconds=0.2,
+        poll_timeout_seconds=2.0,
+        connect_timeout_seconds=2.0,
+        send_timeout_seconds=2.0,
+    )
+    cursors = cursors if cursors is not None else {ns: "" for ns in config.namespaces}
+    return SessionTransport(
+        config,
+        batches,
+        client_factory=lambda: client,
+        cursor_provider=lambda ns: cursors.get(ns, ""),
+        **kwargs,
+    )
+
+
+async def stop_cleanly(transport: SessionTransport) -> None:
+    await transport.stop(timeout=5.0)
+
+
+class TestLifecycle:
+    async def test_start_opens_the_client_on_the_worker_and_stop_joins_it(
+        self, client, batches
+    ):
+        transport = make_transport(client=client, batches=batches)
+        await transport.start()
+        assert client.opens == 1
+        assert transport.own_session_id == client.own
+        assert transport.health_snapshot() == "healthy"
+        await stop_cleanly(transport)
+        assert client.closes == 1
+        assert client.closed.is_set()
+        assert transport.health_snapshot() == "unknown"
+
+    async def test_double_start_and_use_after_stop_are_refused(self, client, batches):
+        transport = make_transport(client=client, batches=batches)
+        await transport.start()
+        with pytest.raises(RuntimeError):
+            await transport.start()
+        await stop_cleanly(transport)
+        with pytest.raises(AdapterSendError):
+            await transport.send(PEER, "after stop")
+
+    async def test_open_failure_fails_startup_without_leaking_the_worker(
+        self, batches
+    ):
+        def broken_factory():
+            broken = FakeSessionClient()
+
+            def broken_open() -> None:
+                raise SessionClientPermanentError("account seed did not decode")
+
+            broken.open = broken_open  # type: ignore[method-assign]
+            return broken
+
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            connect_timeout_seconds=1.0,
+        )
+        transport = SessionTransport(
+            config, batches, client_factory=broken_factory,
+            cursor_provider=lambda ns: "",
+        )
+        with pytest.raises(SessionClientPermanentError):
+            await transport.start()
+        await stop_cleanly(transport)
+        assert transport.health_snapshot() == "unknown"
+
+
+class TestBoundedPolling:
+    async def test_poll_cycle_polls_every_namespace_with_the_owned_cursor(
+        self, client, batches
+    ):
+        cursors = {0: "cursor-0", 2: "cursor-2"}
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0, 2),
+            poll_timeout_seconds=1.5,
+        )
+        transport = SessionTransport(
+            config, batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: cursors.get(ns, ""),
+        )
+        await transport.start()
+        await wait_until(lambda: len(client.poll_calls) >= 2)
+        polled = {(ns, cursor) for ns, cursor, _ in client.poll_calls}
+        assert (0, "cursor-0") in polled
+        assert (2, "cursor-2") in polled
+        assert all(timeout == 1.5 for _, _, timeout in client.poll_calls)
+        await stop_cleanly(transport)
+
+    async def test_batches_bridge_onto_the_loop_for_admission(
+        self, client, batches
+    ):
+        client.script_poll(0, (message("hash-1", body="one"),), last_hash="hash-1")
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=1.5,
+        )
+        transport = SessionTransport(
+            config, batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        await wait_until(lambda: batches.hashes() == ["hash-1"])
+        await stop_cleanly(transport)
+        # The bridge delivers every message of the batch, not just the head.
+        (namespace, batch) = batches.items[0]
+        assert namespace == 0
+        assert batch.last_hash == "hash-1"
+
+    async def test_poll_failure_counts_and_recovers_without_dying(
+        self, client, batches
+    ):
+        client.script_poll(0, error=SessionClientPermanentError("swarm refused"))
+        client.script_poll(0, (), last_hash=None)
+        config = make_config(
+            poll_interval_seconds=0.3,
+            poll_max_delay_seconds=0.5,
+            namespaces=(0,),
+            poll_timeout_seconds=1.5,
+        )
+        transport = SessionTransport(
+            config, batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        diagnostics = transport.diagnostics
+        await wait_until(
+            lambda: diagnostics()["poll_failures"] >= 1
+            and diagnostics()["health"] == "degraded"
+        )
+        # The worker recovered: the next cycle ran and health returned.
+        await wait_until(lambda: len(client.poll_calls) >= 2, timeout=5.0)
+        await wait_until(lambda: diagnostics()["health"] == "healthy")
+        await stop_cleanly(transport)
+        assert diagnostics()["health"] == "unknown"
+
+    async def test_stalled_poll_is_bounded_and_classified(self, client, batches):
+        # One poll that outlasts its budget: the watcher classifies it as
+        # stalled, skips the cycle, and the worker stays alive for the next
+        # cycle instead of blocking admission forever.
+        client.script_poll(0, delay=0.6, last_hash=None)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=0.1,
+        )
+        transport = SessionTransport(
+            config, batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+            watch_grace_seconds=0.1,
+        )
+        await transport.start()
+        await wait_until(
+            lambda: transport.diagnostics()["stalled_polls"] >= 1
+            and transport.diagnostics()["health"] == "degraded"
+        )
+        assert batches.items == []
+        # The worker recovered after the late poll returned.
+        await wait_until(lambda: len(client.poll_calls) >= 2, timeout=5.0)
+        await wait_until(lambda: transport.diagnostics()["health"] == "healthy")
+        await stop_cleanly(transport)
+
+
+class TestSends:
+    async def test_send_returns_the_receipt_and_records_the_budget(
+        self, client, batches
+    ):
+        client.script_send(receipt("sent-1"))
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(),
+            send_timeout_seconds=1.5,
+        )
+        transport = SessionTransport(
+            config, batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        result = await transport.send(PEER, "outbound text")
+        assert result == receipt("sent-1")
+        assert client.send_calls == [(PEER, "outbound text", 1.5)]
+        await stop_cleanly(transport)
+
+    async def test_send_failure_maps_to_a_send_error(self, client, batches):
+        client.script_send(error=SessionClientPermanentError("refused"))
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(),
+            send_timeout_seconds=1.5,
+        )
+        transport = SessionTransport(
+            config, batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        with pytest.raises(AdapterSendError):
+            await transport.send(PEER, "outbound text")
+        await stop_cleanly(transport)
+
+    async def test_cancelling_the_wait_leaves_the_submission_and_reports_it(
+        self, client, batches
+    ):
+        # The blocking SDK request cannot be cancelled once submitted: the
+        # transport retains the worker until the send settles and carries
+        # the receipt out through SendCancelled instead of claiming a
+        # cancelled send.
+        client.script_send(receipt("late-1"), delay=0.4)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(),
+            send_timeout_seconds=5.0,
+        )
+        transport = SessionTransport(
+            config, batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+            send_drain_seconds=2.0,
+        )
+        await transport.start()
+        waiter = asyncio.create_task(transport.send(PEER, "cancel me"))
+        await asyncio.sleep(0.05)
+        waiter.cancel()
+        with pytest.raises(SendCancelled) as exc_info:
+            await waiter
+        assert exc_info.value.receipt == receipt("late-1")
+        await stop_cleanly(transport)
+        # The submission completed on the worker despite the cancellation.
+        assert client.send_calls == [(PEER, "cancel me", 5.0)]
+
+    async def test_send_that_outruns_its_wait_is_ambiguous_never_cancelled(
+        self, client, batches
+    ):
+        client.script_send(receipt("slow-1"), delay=1.0)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(),
+            send_timeout_seconds=0.15,
+        )
+        transport = SessionTransport(
+            config, batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+            send_drain_seconds=0.05,
+        )
+        await transport.start()
+        with pytest.raises(AdapterSendError) as exc_info:
+            await transport.send(PEER, "slow text")
+        assert "ambiguous" in str(exc_info.value)
+        assert AMBIGUOUS_SEND_WORDING in str(exc_info.value)
+        assert transport.diagnostics()["ambiguous_sends"] == 1
+        await stop_cleanly(transport)
+        # The worker finished the submission anyway; the outcome is
+        # retained with the worker, never reported as cancelled.
+        assert client.send_calls == [(PEER, "slow text", 0.15)]
+
+
+class TestStopOwnership:
+    async def test_stop_during_an_in_flight_send_retains_the_worker(
+        self, client, batches
+    ):
+        client.script_send(receipt("in-flight-1"), delay=0.8)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(),
+            send_timeout_seconds=5.0,
+        )
+        transport = SessionTransport(
+            config, batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        sender = asyncio.create_task(transport.send(PEER, "still going"))
+        await asyncio.sleep(0.05)
+        with pytest.raises(RuntimeError, match="retained"):
+            await transport.stop(timeout=0.05)
+        assert transport.health_snapshot() == "failed"
+        assert await sender == receipt("in-flight-1")
+        # A later stop joins the finished worker and closes the client.
+        await transport.stop(timeout=5.0)
+        assert client.closed.is_set()
+
+    async def test_stop_without_a_started_transport_is_accepted(self, client, batches):
+        transport = make_transport(client=client, batches=batches)
+        await transport.stop(timeout=1.0)
+        assert client.opens == 0

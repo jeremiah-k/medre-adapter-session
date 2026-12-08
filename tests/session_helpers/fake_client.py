@@ -1,0 +1,131 @@
+"""Scripted SessionClient double for the SDK-free lane.
+
+The fake implements the frozen session-client seam from
+``medre.adapters.session.protocols``: per-namespace scripted poll batches,
+recorded outbound sends, injectable failures and delays. It performs no
+I/O and never imports ``session_python``.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+
+from medre.adapters.session.protocols import (
+    InboundMessage,
+    PollBatch,
+    SendReceipt,
+    SessionClientError,
+    SessionClientPermanentError,
+)
+
+OWN_ID = "05" + "cc" * 32
+
+
+class FakeSessionClient:
+    """Scripted double: one queue of scripted poll outcomes per namespace."""
+
+    def __init__(self) -> None:
+        self.opens = 0
+        self.closes = 0
+        self.closed = threading.Event()
+        self.own = OWN_ID
+        self.poll_calls: list[tuple[int, str, float]] = []
+        self.send_calls: list[tuple[str, str, float]] = []
+        self._poll_scripts: dict[int, list] = {}
+        self._send_scripts: list = []
+
+    # --- scripting -----------------------------------------------------
+
+    def script_poll(
+        self,
+        namespace: int,
+        messages: tuple[InboundMessage, ...] = (),
+        *,
+        last_hash: str | None = None,
+        delay: float = 0.0,
+        error: Exception | None = None,
+    ) -> None:
+        self._poll_scripts.setdefault(namespace, []).append(
+            (messages, last_hash, delay, error)
+        )
+
+    def script_send(
+        self,
+        receipt: SendReceipt | None = None,
+        *,
+        delay: float = 0.0,
+        error: Exception | None = None,
+    ) -> None:
+        self._send_scripts.append((receipt, delay, error))
+
+    # --- SessionClient surface ------------------------------------------
+
+    def open(self) -> None:
+        self.opens += 1
+
+    def close(self) -> None:
+        self.closes += 1
+        self.closed.set()
+
+    def own_session_id(self) -> str:
+        return self.own
+
+    def poll(
+        self, namespace: int, cursor_hash: str, timeout_seconds: float
+    ) -> PollBatch:
+        self.poll_calls.append((namespace, cursor_hash, timeout_seconds))
+        script = self._poll_scripts.get(namespace)
+        if not script:
+            return PollBatch(messages=(), last_hash=None)
+        messages, last_hash, delay, error = script.pop(0)
+        if error is not None:
+            raise error
+        # The scripted pause blocks the SDK worker thread the same way a
+        # slow HTTP request would; the transport classifies the overrun as
+        # a stalled poll.
+        if delay:
+            time.sleep(delay)
+        return PollBatch(messages=messages, last_hash=last_hash)
+
+    def send(
+        self, peer: str, text: str, timeout_seconds: float
+    ) -> SendReceipt:
+        self.send_calls.append((peer, text, timeout_seconds))
+        if not self._send_scripts:
+            raise SessionClientError("no scripted send outcome")
+        receipt, delay, error = self._send_scripts.pop(0)
+        if error is not None:
+            raise error
+        if delay:
+            time.sleep(delay)
+        if receipt is None:
+            raise SessionClientPermanentError("scripted send refusal")
+        return receipt
+
+
+def message(
+    hash_: str,
+    *,
+    body: str = "hello",
+    sender: str = OWN_ID,
+    namespace: int = 0,
+    timestamp_ms: int = 1765150000000,
+    sync_target: str | None = None,
+) -> InboundMessage:
+    return InboundMessage(
+        hash=hash_,
+        namespace=namespace,
+        timestamp_ms=timestamp_ms,
+        sender=sender,
+        body=body,
+        sync_target=sync_target,
+    )
+
+
+def receipt(hash_: str = "sent-hash-1", timestamp_ms: int = 1765150001000) -> SendReceipt:
+    return SendReceipt(
+        message_hash=hash_,
+        sync_message_hash=hash_ + "-sync",
+        timestamp_ms=timestamp_ms,
+    )
