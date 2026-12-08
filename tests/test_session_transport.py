@@ -325,6 +325,7 @@ class TestSends:
             await transport.send(PEER, "slow text")
         assert "ambiguous" in str(exc_info.value)
         assert AMBIGUOUS_SEND_WORDING in str(exc_info.value)
+        assert not exc_info.value.transient
         assert transport.diagnostics()["ambiguous_sends"] == 1
         await stop_cleanly(transport)
         # The worker finished the submission anyway; the outcome is

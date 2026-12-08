@@ -43,6 +43,7 @@ from medre.adapters.session.protocols import (
     SendCancelled,
     SendReceipt,
     SessionClient,
+    SessionClientAmbiguousSend,
     SessionClientError,
     SessionClientPermanentError,
     validate_stop_timeout,
@@ -435,22 +436,27 @@ class SessionTransport:
             )
         except TimeoutError:
             outcome = await self._drain(future)
-            self.ambiguous_sends += 1
             if isinstance(outcome, SendReceipt):
                 # Late but settled: the receipt is a fact, not a failure.
                 self.sends += 1
                 return outcome
-            raise AdapterSendError(AMBIGUOUS_SEND_WORDING) from None
+            self.ambiguous_sends += 1
+            raise AdapterSendError(AMBIGUOUS_SEND_WORDING, transient=False) from None
         except asyncio.CancelledError:
             outcome = await self._drain(future)
             if isinstance(outcome, SendReceipt):
                 self.sends += 1
                 raise SendCancelled(outcome) from None
-            if outcome is None:
+            if outcome is None or isinstance(outcome, SessionClientAmbiguousSend):
                 self.ambiguous_sends += 1
-                raise AdapterSendError(AMBIGUOUS_SEND_WORDING) from None
+                raise AdapterSendError(
+                    AMBIGUOUS_SEND_WORDING, transient=False
+                ) from None
             self.sends += 1
             raise
+        except SessionClientAmbiguousSend:
+            self.ambiguous_sends += 1
+            raise AdapterSendError(AMBIGUOUS_SEND_WORDING, transient=False) from None
         except SessionClientPermanentError:
             # A refusal no retry can correct must surface as permanent: a
             # transient mapping here would retry a delivery that can never
@@ -467,13 +473,15 @@ class SessionTransport:
         """Briefly await a shielded job.
 
         Returns the receipt when the job settled with one, ``None`` while
-        it is still running, and re-raises nothing: a settled failure reads
-        as the sentinel string so callers treat it as finished-but-failed.
+        the outcome is still pending, the typed exception when the SDK
+        reports unknown acceptance, or a sentinel for a settled failure.
         """
         try:
             return await asyncio.wait_for(asyncio.shield(future), self._send_drain)
         except (TimeoutError, asyncio.CancelledError):
             return None
+        except SessionClientAmbiguousSend as exc:
+            return exc
         except Exception:
             return "failed"
 

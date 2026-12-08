@@ -103,6 +103,57 @@ class TestOfflineSwarmContract:
             bridge.own_session_id(),
         }
 
+    async def test_recipient_receipt_survives_failed_sync_copy(
+        self, swarm, bridge, peer, monkeypatch
+    ):
+        store = swarm._store
+
+        def reject_sync(params):
+            if params["pubkey"] == bridge.own_session_id():
+                raise RuntimeError("sync store unavailable")
+            return store(params)
+
+        monkeypatch.setattr(swarm, "_store", reject_sync)
+        receipt = bridge.send(peer.own_session_id(), "recipient accepted", 30.0)
+        assert receipt.sync_message_hash is None
+        assert [entry["hash"] for entry in swarm.stored] == [receipt.message_hash]
+        assert peer.poll(0, "", 30.0).messages[0].body == "recipient accepted"
+
+    async def test_unacknowledged_recipient_store_is_ambiguous(
+        self, swarm, bridge, peer, monkeypatch
+    ):
+        from medre.adapters.session.protocols import SessionClientAmbiguousSend
+
+        store = swarm._store
+
+        def accept_and_drop_reply(params):
+            store(params)
+            raise RuntimeError("response lost")
+
+        monkeypatch.setattr(swarm, "_store", accept_and_drop_reply)
+        with pytest.raises(SessionClientAmbiguousSend):
+            bridge.send(peer.own_session_id(), "reply lost", 30.0)
+        assert peer.poll(0, "", 30.0).messages[0].body == "reply lost"
+
+    async def test_non_success_store_response_retires_the_failed_node(
+        self, swarm, bridge, peer, monkeypatch
+    ):
+        from medre.adapters.session.protocols import SessionClientAmbiguousSend
+
+        attempts = 0
+
+        def refuse(params):
+            nonlocal attempts
+            attempts += 1
+            if attempts > 1:
+                raise AssertionError("SDK retried the only node in the swarm")
+            return {"code": 503, "body": {}}
+
+        monkeypatch.setattr(swarm, "_store", refuse)
+        with pytest.raises(SessionClientAmbiguousSend):
+            bridge.send(peer.own_session_id(), "store refused", 30.0)
+        assert attempts == 1
+
     async def test_poll_decrypts_a_real_peer_message(self, swarm, bridge, peer):
         peer.send(bridge.own_session_id(), "hello from the peer", 30.0)
         batch = bridge.poll(0, "", 30.0)

@@ -18,12 +18,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from medre.adapters.session.config import SessionConfig
+from medre.adapters.session.config import SessionConfig, parse_session_id
 from medre.adapters.session.protocols import (
     InboundMessage,
     PollBatch,
     SendReceipt,
     SessionClient,
+    SessionClientAmbiguousSend,
     SessionClientError,
     SessionClientPermanentError,
 )
@@ -141,18 +142,37 @@ class RealSessionClient(SessionClient):
         if session is None:
             raise SessionClientPermanentError("the Session client is not open")
         try:
-            with self._bounded_requests(timeout_seconds):
-                result = session.send_message(to=peer, text=text)
+            parse_session_id(peer)
         except ValueError:
             raise SessionClientPermanentError(
                 "the recipient Session ID is invalid"
             ) from None
+
+        # The SDK reports success only after the recipient store and the
+        # sender's sync copy. Track recipient acceptance at the RPC boundary.
+        budget = self._Budget(session.network, timeout_seconds, recipient=peer)
+        try:
+            with budget:
+                result = session.send_message(to=peer, text=text)
         except Exception:
-            raise SessionClientError("the Session swarm refused the store") from None
+            if budget.recipient_receipt is not None:
+                return budget.recipient_receipt
+            if budget.recipient_store_started:
+                raise SessionClientAmbiguousSend(
+                    "Session recipient store outcome is unknown"
+                ) from None
+            raise SessionClientError("Session could not prepare the send") from None
+
+        receipt = budget.recipient_receipt
+        if receipt is None:
+            raise SessionClientAmbiguousSend(
+                "Session recipient store outcome is unknown"
+            )
+        sync_hash = result.get("syncMessageHash") if isinstance(result, dict) else None
         return SendReceipt(
-            message_hash=result["messageHash"],
-            sync_message_hash=result["syncMessageHash"],
-            timestamp_ms=result["timestamp"],
+            message_hash=receipt.message_hash,
+            sync_message_hash=sync_hash if isinstance(sync_hash, str) else None,
+            timestamp_ms=receipt.timestamp_ms,
         )
 
     # --- request budget ---------------------------------------------------------
@@ -162,26 +182,69 @@ class RealSessionClient(SessionClient):
 
         The SDK's polling path issues its batch request with the default
         timeout while its store path hardcodes five seconds; this wrapper
-        keeps explicit values but lowers them to the caller's budget, so a
-        stalled node can never hold the single worker thread indefinitely.
+        caps timeouts per batch request. Discovery and SDK failover can
+        extend the total operation beyond this per-request limit.
         """
 
-        def __init__(self, network: Any, budget: float) -> None:
+        def __init__(
+            self, network: Any, budget: float, *, recipient: str | None = None
+        ) -> None:
             self._network = network
             self._budget = budget
             self._original = network.snode_batch_request
+            self._recipient = recipient
+            self.recipient_store_started = False
+            self.recipient_receipt: SendReceipt | None = None
+
+        def _store_params(self, requests_list: list[dict]) -> dict | None:
+            # The pinned SDK submits one request per store RPC.
+            if self._recipient is None or len(requests_list) != 1:
+                return None
+            request = requests_list[0]
+            return request["params"] if request.get("method") == "store" else None
+
+        @staticmethod
+        def _store_hash(response: Any) -> str:
+            item = response[0] if isinstance(response, list) and response else None
+            body = (
+                item.get("body")
+                if isinstance(item, dict) and item.get("code") == 200
+                else None
+            )
+            message_hash = body.get("hash") if isinstance(body, dict) else None
+            if not isinstance(message_hash, str) or not message_hash:
+                # SDK 1.0.5 only advances store failover on an exception.
+                raise SessionClientError(
+                    "Session store returned no usable acknowledgment"
+                )
+            return message_hash
 
         def __enter__(self) -> None:
             def bounded(snode, requests_list, timeout: int = 10, method: str = "batch"):
                 effective = (
                     self._budget if timeout is None else min(timeout, self._budget)
                 )
-                return self._original(
+                store_params = self._store_params(requests_list)
+                is_recipient_store = (
+                    store_params is not None
+                    and store_params["pubkey"] == self._recipient
+                    and self.recipient_receipt is None
+                )
+                if is_recipient_store:
+                    self.recipient_store_started = True
+                response = self._original(
                     snode=snode,
                     requests_list=requests_list,
                     timeout=max(1, int(effective)),
                     method=method,
                 )
+                if store_params is not None:
+                    message_hash = self._store_hash(response)
+                    if is_recipient_store:
+                        self.recipient_receipt = SendReceipt(
+                            message_hash, None, store_params["timestamp"]
+                        )
+                return response
 
             self._network.snode_batch_request = bounded
 

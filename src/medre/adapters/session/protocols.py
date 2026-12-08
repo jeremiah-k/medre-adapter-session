@@ -24,6 +24,7 @@ __all__ = [
     "SendCancelled",
     "SendReceipt",
     "SessionClient",
+    "SessionClientAmbiguousSend",
     "SessionClientError",
     "SessionClientPermanentError",
     "validate_stop_timeout",
@@ -76,7 +77,7 @@ class SendReceipt:
     """Native facts of one accepted text submission."""
 
     message_hash: str
-    sync_message_hash: str
+    sync_message_hash: str | None
     timestamp_ms: int
 
 
@@ -86,6 +87,10 @@ class SessionClientError(RuntimeError):
     Messages are deliberately secret-free at the provider boundary: the
     account seed never appears in an error string.
     """
+
+
+class SessionClientAmbiguousSend(SessionClientError):
+    """The recipient store may have committed without a usable response."""
 
 
 class SessionClientPermanentError(SessionClientError):

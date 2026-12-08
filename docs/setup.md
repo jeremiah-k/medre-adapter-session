@@ -76,11 +76,13 @@ official clients' metadata resistance must not use it.
 - `poll_interval_seconds` (default 5) and `poll_max_delay_seconds`
   (default 60): bounded-rate polling with backoff and jitter after
   failures.
-- `poll_timeout_seconds` (default 30): bounds how long one poll may block
-  the worker; a poll that outlives the budget is counted as stalled.
-- `send_timeout_seconds` (default 30): bounds the delivery wait. A send
-  whose wait ends before the blocking submission settled is classified
-  ambiguous and is not retried.
+- `poll_timeout_seconds` (default 30): bounds the poll wait. A stalled
+  SDK call retains its worker until it returns. Discovery and failover
+  can outlive the timeout for an individual request.
+- `send_timeout_seconds` (default 30): bounds the delivery wait before
+  a short drain. Acknowledgment from the recipient's swarm is recorded
+  even if the sender's sync copy fails. If submission remains uncertain
+  after the drain, MEDRE suppresses automatic retry.
 - `max_text_bytes` (default 8192, range 50..65536): the outbound byte
   budget including the attribution prefix.
 - `namespaces` (default `[0, 2, 3, 4, 5]`): the swarm namespaces polled,
