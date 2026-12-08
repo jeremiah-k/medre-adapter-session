@@ -167,6 +167,7 @@ class SessionTransport:
         self.polls = 0
         self.poll_failures = 0
         self.stalled_polls = 0
+        self.ingress_failures = 0
         self.sends = 0
         self.ambiguous_sends = 0
 
@@ -380,6 +381,7 @@ class SessionTransport:
                 # An admission failure leaves the durable cursor untouched;
                 # the swarm re-delivers the batch and hash dedup absorbs
                 # the messages that were already admitted.
+                self.ingress_failures += 1
                 self._set_state("degraded")
                 return self._backoff_delay()
         if failure:
@@ -555,6 +557,7 @@ class SessionTransport:
             "polls": self.polls,
             "poll_failures": self.poll_failures,
             "stalled_polls": self.stalled_polls,
+            "ingress_failures": self.ingress_failures,
             "sends": self.sends,
             "ambiguous_sends": self.ambiguous_sends,
         }

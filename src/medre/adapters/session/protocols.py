@@ -58,10 +58,17 @@ class PollBatch:
     cursor. The adapter advances its durable checkpoint to this hash only
     after every message of the batch is durably admitted or counted as a
     duplicate; an empty batch reports ``None`` and never moves a cursor.
+
+    ``non_text_count`` reports typing indicators, receipts, unsends and
+    request responses observed in the window but not carried as text. They
+    are counted, never admitted; because the cursor follows admitted text
+    only, a batch whose head is non-text re-retrieves that window on the
+    next cycle rather than skipping content it cannot observe.
     """
 
     messages: tuple[InboundMessage, ...]
     last_hash: str | None = None
+    non_text_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)

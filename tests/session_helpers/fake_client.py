@@ -19,6 +19,9 @@ from medre.adapters.session.protocols import (
     SessionClientPermanentError,
 )
 
+#: The canonical allowlisted peer used across the SDK-free lane.
+PEER_ID = "05" + "aa" * 32
+#: This account's own Session ID (the fake bridge identity).
 OWN_ID = "05" + "cc" * 32
 
 
@@ -45,9 +48,10 @@ class FakeSessionClient:
         last_hash: str | None = None,
         delay: float = 0.0,
         error: Exception | None = None,
+        non_text: int = 0,
     ) -> None:
         self._poll_scripts.setdefault(namespace, []).append(
-            (messages, last_hash, delay, error)
+            (messages, last_hash, delay, error, non_text)
         )
 
     def script_send(
@@ -78,7 +82,7 @@ class FakeSessionClient:
         script = self._poll_scripts.get(namespace)
         if not script:
             return PollBatch(messages=(), last_hash=None)
-        messages, last_hash, delay, error = script.pop(0)
+        messages, last_hash, delay, error, non_text = script.pop(0)
         if error is not None:
             raise error
         # The scripted pause blocks the SDK worker thread the same way a
@@ -86,7 +90,9 @@ class FakeSessionClient:
         # a stalled poll.
         if delay:
             time.sleep(delay)
-        return PollBatch(messages=messages, last_hash=last_hash)
+        return PollBatch(
+            messages=messages, last_hash=last_hash, non_text_count=non_text
+        )
 
     def send(
         self, peer: str, text: str, timeout_seconds: float
@@ -108,7 +114,7 @@ def message(
     hash_: str,
     *,
     body: str = "hello",
-    sender: str = OWN_ID,
+    sender: str = PEER_ID,
     namespace: int = 0,
     timestamp_ms: int = 1765150000000,
     sync_target: str | None = None,
