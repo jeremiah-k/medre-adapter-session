@@ -74,5 +74,5 @@ def adapter_spec() -> AdapterSpec:
             "display_name",
             "peers",
         ),
-        support_secret_fields=("mnemonic",),
+        support_secret_fields=("mnemonic", "proxy"),
     )

@@ -58,8 +58,9 @@ as durably admitted, duplicated, filtered, or observed non-text. Event
 identities derive from the swarm message hash, so a restart that re-retrieves
 the 14-day store-and-forward window deduplicates instead of double-delivering.
 One poll is bounded by `poll_timeout_seconds` as the swarm request budget;
-a poll that outlives the budget is counted as stalled and never blocks the
-worker. Cancelling a delivery wait cannot cancel the in-flight blocking
+a poll that outlives the budget is counted as stalled. The loop remains
+responsive while the worker retains the outstanding blocking call; no
+further poll is queued until that call settles. Cancelling a delivery wait cannot cancel the in-flight blocking
 SDK request, so the transport retains the worker until the submission
 settles and classifies such a send as **ambiguous** — never as cancelled,
 and never retried — reporting the settled receipt as a completed hand-off
@@ -75,6 +76,11 @@ error text, and the adapter never generates or provisions an identity.
 Create the bridge identity in the official Session app, never reuse a
 personal identity, and treat the mnemonic in process memory as the trust
 root. See [docs/setup.md](docs/setup.md).
+
+Proxy URLs may contain credentials and are also secret fields. Before core
+registration, qualify MEDRE's generic environment-provenance and support-bundle
+redaction for `mnemonic` and `proxy`; the adapter's own redaction does not
+control those core paths.
 
 ## Test tiers
 

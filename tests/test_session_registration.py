@@ -34,7 +34,7 @@ class TestRegistration:
             "assert spec.transport == 'session'\n"
             "assert spec.api_version >= 1\n"
             "assert spec.distribution == 'session-python'\n"
-            "assert spec.support_secret_fields == ('mnemonic',)\n"
+            "assert spec.support_secret_fields == ('mnemonic', 'proxy')\n"
             "assert spec.support_endpoint_fields == ('display_name', 'peers')\n"
             "assert spec.destinations[0].kind == 'session_id'\n"
             "assert spec.native_setup_instructions is not None\n"

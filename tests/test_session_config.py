@@ -298,3 +298,9 @@ class TestAllowlist:
         assert config.is_allowed(PEER)
         assert config.is_allowed(PEER_UPPER)
         assert not config.is_allowed(PEER_OTHER)
+
+
+def test_authenticated_proxy_is_not_present_in_config_repr():
+    config = make_config(proxy="http://alice:proxy-secret@proxy.example.invalid:8080")
+    assert "proxy-secret" not in repr(config)
+    assert "alice:" not in repr(config)

@@ -104,7 +104,7 @@ class SessionConfig:
     mnemonic: str = field(default="", repr=False)
     display_name: str = "MEDRE"
     peers: tuple[str, ...] = ()
-    proxy: str = ""
+    proxy: str = field(default="", repr=False)
     namespaces: tuple[int, ...] = (0, 2, 3, 4, 5)
     connect_timeout_seconds: float = 30.0
     poll_interval_seconds: float = 5.0
