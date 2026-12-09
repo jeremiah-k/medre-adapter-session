@@ -504,6 +504,16 @@ class SessionTransport:
                 continue
             if batch is None:
                 return 0.0
+            if batch.unresolved_count:
+                # The retrieval gap is a fact about the settled prefix,
+                # independent of what admission does with it: record it
+                # before the batch is admitted, so a failed admission
+                # cannot hide a window that re-retrieves every cycle.
+                self.unresolved_polls += 1
+                self._note_unresolved_gap(namespace)
+                gap = True
+            else:
+                self._gap_namespaces.discard(namespace)
             try:
                 await self._on_batch(namespace, batch)
             except asyncio.CancelledError:
@@ -518,16 +528,6 @@ class SessionTransport:
                 self._set_state("degraded")
                 failure = True
                 continue
-            if batch.unresolved_count:
-                # The settled prefix stopped at a record the client could
-                # not resolve: the namespace re-retrieves the window every
-                # cycle until the record expires from the swarm store, so
-                # the wedge reads degraded without backing off.
-                self.unresolved_polls += 1
-                self._note_unresolved_gap(namespace)
-                gap = True
-            else:
-                self._gap_namespaces.discard(namespace)
         if failure:
             return self._backoff_delay()
         self._backoff = self.config.poll_interval_seconds
