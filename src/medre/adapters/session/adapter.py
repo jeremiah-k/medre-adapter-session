@@ -52,6 +52,7 @@ from medre.adapters.session.protocols import (
     PollBatch,
     SendCancelled,
     SendReceipt,
+    validate_stop_timeout,
 )
 
 if TYPE_CHECKING:
@@ -466,6 +467,10 @@ class SessionAdapter(AdapterContract):
         return self._cursors.get(namespace, "")
 
     async def stop(self, timeout: float = 5.0) -> None:
+        # The budget is validated before any adapter state changes: a
+        # stop with an unusable budget must not retire a startup that is
+        # still running, whether or not a transport was ever built.
+        validate_stop_timeout(timeout)
         self._start_retired = True
         self._accepting = False
         transport = self._transport
