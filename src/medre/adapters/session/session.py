@@ -891,7 +891,12 @@ class SessionTransport:
         self.state = "stopping"
         poll_task = self._poll_task
         if poll_task is not None and not poll_task.done():
-            poll_task.cancel()
+            if not poll_task.cancelling():
+                # A stop retry reaches an already-cancelling poll task:
+                # another cancellation injected mid-unwind could abort an
+                # admission cleanup step, so the first cancellation stands
+                # and the wait below bounds the settle.
+                poll_task.cancel()
             await asyncio.wait([poll_task], timeout=max(0.0, deadline - loop.time()))
         if poll_task is not None and not poll_task.done():
             # Admission is still unwinding past cancellation; shutdown

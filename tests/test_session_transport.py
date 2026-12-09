@@ -898,6 +898,56 @@ class TestSends:
         assert transport.health_snapshot() == "unknown"
         assert client.closed.is_set()
 
+    async def test_stop_retry_leaves_the_cancelling_poll_task_alone(self, client):
+        # A stop retry reaches a poll task whose cancellation is already
+        # unwinding admission; injecting the cancellation again could abort
+        # the cleanup await itself, so the retry only waits.
+        class InterruptibleUnwind:
+            def __init__(self):
+                self.recancelled = False
+                self.proceed = asyncio.Event()
+                self.finished = asyncio.Event()
+
+            async def __call__(self, namespace, batch):
+                try:
+                    await asyncio.shield(asyncio.sleep(30))
+                except asyncio.CancelledError:
+                    try:
+                        await self.proceed.wait()
+                    except asyncio.CancelledError:
+                        self.recancelled = True
+                        raise
+                    self.finished.set()
+
+        sink = InterruptibleUnwind()
+        client.script_poll(0, (message("retry-1"),), last_hash="retry-1")
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=2.0,
+            connect_timeout_seconds=2.0,
+        )
+        transport = SessionTransport(
+            config,
+            sink,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        await wait_until(lambda: len(client.poll_calls) >= 1, timeout=5.0)
+        with pytest.raises(RuntimeError, match="settling"):
+            await transport.stop(timeout=0.05)
+        # The retry finds the task still unwinding and only waits for it.
+        with pytest.raises(RuntimeError, match="settling"):
+            await transport.stop(timeout=0.05)
+        assert not sink.recancelled
+        sink.proceed.set()
+        await wait_until(lambda: sink.finished.is_set(), timeout=5.0)
+        await transport.stop(timeout=5.0)
+        assert transport.health_snapshot() == "unknown"
+        assert client.closed.is_set()
+
     async def test_abandoned_poll_failure_is_consumed_not_orphaned(
         self, client, batches
     ):
