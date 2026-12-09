@@ -110,7 +110,16 @@ class _Job:
     a submission or poll whose caller already gave up cannot run later.
     """
 
-    __slots__ = ("kind", "args", "future", "submitted_at", "_lock", "claimed", "expired")
+    __slots__ = (
+        "kind",
+        "args",
+        "future",
+        "submitted_at",
+        "_lock",
+        "claimed",
+        "expired",
+        "abandoned",
+    )
 
     def __init__(self, kind: str, args: tuple) -> None:
         self.kind = kind
@@ -120,6 +129,9 @@ class _Job:
         self._lock = threading.Lock()
         self.claimed = False
         self.expired = False
+        # Loop-thread only: the last reader gave up on this job, so its
+        # settled outcome is consumed instead of parked on the future.
+        self.abandoned = False
 
     def claim(self) -> bool:
         with self._lock:
@@ -351,6 +363,12 @@ class SessionTransport:
                 # the settled outcome has no reader and is intentionally
                 # dropped here.
                 return
+            if job.abandoned:
+                # Consume the outcome of a job whose last reader left: an
+                # exception parked on an unawaited future would surface as
+                # an unhandled future error on the loop.
+                future.cancel()
+                return
             if error is not None:
                 if isinstance(error, _WorkerRetired):
                     if job.kind == "send":
@@ -422,6 +440,7 @@ class SessionTransport:
                 # One outstanding poll: if the worker never claimed this
                 # job, mark it expired so it is skipped instead of
                 # queueing behind the blocked poll as a stale duplicate.
+                job.abandoned = True
                 job.expire_if_unclaimed()
                 self.stalled_polls += 1
                 self._set_state("degraded")
@@ -514,6 +533,9 @@ class SessionTransport:
             if isinstance(outcome, SessionClientError):
                 self.sends += 1
                 raise AdapterSendError("Session send failed") from None
+            # The submission is still pending: the wait ended without
+            # knowledge, so this job's settled outcome has no reader.
+            job.abandoned = True
             if job.expire_if_unclaimed():
                 # Expiry won: the queued submission never started, so
                 # nothing was sent and a retry is safe.
@@ -525,8 +547,10 @@ class SessionTransport:
             if isinstance(outcome, SendReceipt):
                 self.sends += 1
                 raise SendCancelled(outcome) from None
-            if outcome is None and job.expire_if_unclaimed():
-                raise AdapterSendError(NOT_SUBMITTED_SEND_WORDING) from None
+            if outcome is None:
+                job.abandoned = True
+                if job.expire_if_unclaimed():
+                    raise AdapterSendError(NOT_SUBMITTED_SEND_WORDING) from None
             if outcome is None or isinstance(outcome, SessionClientAmbiguousSend):
                 self.ambiguous_sends += 1
                 raise AdapterSendError(

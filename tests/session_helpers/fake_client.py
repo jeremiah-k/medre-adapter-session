@@ -83,13 +83,14 @@ class FakeSessionClient:
         if not script:
             return PollBatch(messages=(), last_hash=None)
         messages, last_hash, delay, error, non_text = script.pop(0)
-        if error is not None:
-            raise error
         # The scripted pause blocks the SDK worker thread the same way a
         # slow HTTP request would; the transport classifies the overrun as
-        # a stalled poll.
+        # a stalled poll. A scripted failure settles after the pause just
+        # like a real one.
         if delay:
             time.sleep(delay)
+        if error is not None:
+            raise error
         return PollBatch(
             messages=messages, last_hash=last_hash, non_text_count=non_text
         )

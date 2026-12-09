@@ -6,6 +6,7 @@ in this lane and no network I/O exists.
 """
 
 import asyncio
+import gc
 
 import pytest
 from conftest import PEER, make_config
@@ -524,6 +525,50 @@ class TestSends:
         transport = make_transport(client=client, batches=batches)
         await transport.stop(timeout=1.0)
         assert client.opens == 0
+
+    async def test_abandoned_poll_failure_is_consumed_not_orphaned(
+        self, client, batches
+    ):
+        from medre.adapters.session.protocols import SessionClientPermanentError
+
+        # A poll that outlives its watchdog and then settles with an error
+        # has no reader left; its exception must be consumed instead of
+        # surfacing as an unhandled future exception on the loop.
+        client.script_poll(
+            0, delay=0.3, error=SessionClientPermanentError("late failure")
+        )
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=0.1,
+            connect_timeout_seconds=2.0,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+            watch_grace_seconds=0.05,
+        )
+        loop = asyncio.get_running_loop()
+        original_handler = loop.get_exception_handler()
+        unhandled: list[dict] = []
+        loop.set_exception_handler(lambda l, ctx: unhandled.append(ctx))
+        await transport.start()
+        await wait_until(
+            lambda: transport.diagnostics()["stalled_polls"] >= 1, timeout=5.0
+        )
+        # The blocked poll settles with the error while the cycle is gone;
+        # the worker then dispatches the next cycle's poll. Delivering the
+        # abandoned outcome is scheduled before that dispatch. A collection
+        # pass makes the unretrieved-exception report (a destruction-time
+        # event) deterministic.
+        await wait_until(lambda: len(client.poll_calls) >= 2, timeout=5.0)
+        gc.collect()
+        assert unhandled == []
+        loop.set_exception_handler(original_handler)
+        await stop_cleanly(transport)
 
     async def test_stop_drops_a_queued_send_as_not_submitted(self, client, batches):
         # A send queued behind a poll when stop retires the worker never
