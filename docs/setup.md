@@ -1,0 +1,92 @@
+# Set up a Session route (prototype)
+
+This guide describes a prototype adapter. The transport carries plain text
+between one dedicated bridge identity and explicitly allowlisted one-to-one
+peers. It has not been qualified against the official Session clients; the
+repository README lists what a release would have to qualify first.
+
+1. Create a dedicated bridge identity in the official Session app. Never
+   reuse a personal identity for the bridge: the mnemonic is the account's
+   total-identity secret, there is no rotation, and the mnemonic held in
+   the bridge process's memory is the trust root. Send one message in each
+   direction with every peer you plan to allowlist, so both sides hold the
+   conversation and message requests do not gate delivery.
+
+2. Create a private working directory. Set `ADAPTER_WHEEL` to the absolute
+   path of the adapter wheel. To build it from a source checkout, run
+   `python -m pip wheel --no-deps --wheel-dir dist .` in that checkout.
+
+   ```sh
+   python3.12 -m venv .venv
+   . .venv/bin/activate
+   python -m pip install "medre==0.3.2" "$ADAPTER_WHEEL"
+   ```
+
+   Installing the wheel installs the pinned SDK (`session-python==1.0.5`)
+   and its dependencies. Use `adapter_kind: fake` configurations to
+   exercise the route without the SDK.
+
+3. Copy [the example route](../examples/matrix-session.yaml) into the
+   working directory and replace the Matrix homeserver, user and room, and
+   the `peers` allowlist with the Session IDs (66 characters, starting
+   `05`) of the bridge's peers. Set each route's
+   `dest_destination.destination_hash` to the same Session ID as its
+   destination peer: the example placeholder is not allowlisted, so a
+   stale hash refuses every delivery on the route. The allowlist is
+   required and exact: messages from any other sender are dropped and
+   counted, and deliveries to any other destination are refused.
+
+4. Supply the account seed through the environment, never in the config
+   file. The token follows the adapter instance name in the route file
+   (the example instance is `session_bridge`):
+
+   ```sh
+   umask 077
+   read -rs MEDRE_ADAPTER__SESSION_BRIDGE__MNEMONIC
+   export MEDRE_ADAPTER__SESSION_BRIDGE__MNEMONIC
+   ```
+
+   The adapter refuses to start without it, never logs it, and never
+   writes it to configuration, diagnostics or error text. Startup never
+   generates a mnemonic and never creates an account.
+
+5. Start the route and verify it with one text message from each side:
+
+   ```sh
+   medre run --config matrix-session.yaml
+   ```
+
+   `medre config check --config matrix-session.yaml` validates the
+   configuration offline first. A swarm receipt (`remote_service`
+   confirmation) proves the message was stored on the recipient's swarm;
+   it is not delivery and not read evidence. Independent receipt by the
+   official app is the only recipient evidence, and it is unqualified for
+   this prototype.
+
+## Transport posture
+
+The pinned library makes direct storage-node RPCs with certificate
+verification disabled (storage nodes present self-signed certificates by
+design) and fetches seeds and file attachments over plain HTTP. Official
+Session clients use onion requests. The optional `proxy` setting
+(`socks5://`, `socks5h://`, `http://`) moves where the connections
+originate; it does not turn this adapter into the official routing design.
+This prototype makes no anonymity claim. A deployment that requires the
+official clients' metadata resistance must not use it.
+
+## Knobs
+
+- `poll_interval_seconds` (default 5) and `poll_max_delay_seconds`
+  (default 60): bounded-rate polling with backoff and jitter after
+  failures.
+- `poll_timeout_seconds` (default 30): bounds the poll wait. A stalled
+  SDK call retains its worker until it returns. Discovery and failover
+  can outlive the timeout for an individual request.
+- `send_timeout_seconds` (default 30): bounds the delivery wait before
+  a short drain. Acknowledgment from the recipient's swarm is recorded
+  even if the sender's sync copy fails. If submission remains uncertain
+  after the drain, MEDRE suppresses automatic retry.
+- `max_text_bytes` (default 8192, range 50..65536): the outbound byte
+  budget including the attribution prefix.
+- `namespaces` (default `[0, 2, 3, 4, 5]`): the swarm namespaces polled,
+  each with its own durable cursor.
