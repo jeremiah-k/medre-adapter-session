@@ -167,6 +167,17 @@ async def harness():
 
 
 class TestLifecycle:
+    async def test_stop_refuses_an_invalid_budget_before_touching_state(self):
+        # A stop with an unusable budget raises before retiring anything,
+        # even when no transport was ever built.
+        unit = Harness()
+        with pytest.raises(ValueError, match="nonnegative"):
+            await unit.adapter.stop(timeout=-1.0)
+        # The refused budget changed nothing: the adapter can still start.
+        await unit.adapter.start(build_context(unit.seams))
+        await unit.adapter.stop()
+        assert unit.adapter.ctx is None
+
     async def test_start_requires_durable_admission_and_checkpoints(self):
         unit = Harness()
         context = build_context(unit.seams)
