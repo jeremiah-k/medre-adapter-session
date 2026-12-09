@@ -29,9 +29,12 @@ repository README lists what a release would have to qualify first.
 3. Copy [the example route](../examples/matrix-session.yaml) into the
    working directory and replace the Matrix homeserver, user and room, and
    the `peers` allowlist with the Session IDs (66 characters, starting
-   `05`) of the bridge's peers. The allowlist is required and exact:
-   messages from any other sender are dropped and counted, and deliveries
-   to any other destination are refused.
+   `05`) of the bridge's peers. Set each route's
+   `dest_destination.destination_hash` to the same Session ID as its
+   destination peer: the example placeholder is not allowlisted, so a
+   stale hash refuses every delivery on the route. The allowlist is
+   required and exact: messages from any other sender are dropped and
+   counted, and deliveries to any other destination are refused.
 
 4. Supply the account seed through the environment, never in the config
    file. The token follows the adapter instance name in the route file
