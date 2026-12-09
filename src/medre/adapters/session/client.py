@@ -63,7 +63,7 @@ class RealSessionClient(SessionClient):
                 self._config.mnemonic, self._config.display_name or None
             )
             self._own = self._session.get_session_id()
-        except ValueError:
+        except (IndexError, ValueError):
             self.close()
             raise SessionClientPermanentError(
                 "the account seed did not decode; check the Session mnemonic override"
@@ -123,23 +123,13 @@ class RealSessionClient(SessionClient):
 
         with self._bounded_requests(timeout_seconds):
             try:
-                swarm = session.get_our_swarm()
-            except Exception:
-                raise SessionClientError(
-                    "the Session swarm did not answer the retrieval"
-                ) from None
-            try:
                 signature = get_snode_signature_params(
                     session.keys, "retrieve", namespace
                 )
             except Exception:
                 raise SessionClientError(
-                    "the Session swarm did not answer the retrieval"
+                    "the Session retrieval could not be signed"
                 ) from None
-            snode = {
-                "public_ip": swarm["ip"],
-                "storage_port": int(swarm["port"]),
-            }
             subrequests = [
                 {
                     "method": "retrieve",
@@ -155,6 +145,12 @@ class RealSessionClient(SessionClient):
                 }
             ]
             try:
+                swarm = session.get_our_swarm()
+                host = swarm["ip"]
+                port = int(swarm["port"])
+                if not isinstance(host, str) or not host or not 1 <= port <= 65535:
+                    raise ValueError("invalid storage node address")
+                snode = {"public_ip": host, "storage_port": port}
                 results = session.network.snode_batch_request(
                     snode=snode, requests_list=subrequests
                 )
@@ -327,6 +323,7 @@ class RealSessionClient(SessionClient):
             self._network = network
             self._budget = budget
             self._original = network.snode_batch_request
+            self._request = network.request
             self._recipient = recipient
             self.recipient_store_started = False
             self.recipient_receipt: SendReceipt | None = None
@@ -355,7 +352,18 @@ class RealSessionClient(SessionClient):
             return message_hash
 
         def __enter__(self) -> None:
-            def bounded(snode, requests_list, timeout: int = 10, method: str = "batch"):
+            def request(method, url, json_data, headers=None, timeout: float = 10):
+                return self._request(
+                    method,
+                    url,
+                    json_data,
+                    headers,
+                    min(timeout, self._budget) if timeout is not None else self._budget,
+                )
+
+            def bounded(
+                snode, requests_list, timeout: float = 10, method: str = "batch"
+            ):
                 effective = (
                     self._budget if timeout is None else min(timeout, self._budget)
                 )
@@ -370,7 +378,7 @@ class RealSessionClient(SessionClient):
                 response = self._original(
                     snode=snode,
                     requests_list=requests_list,
-                    timeout=max(1, int(effective)),
+                    timeout=effective,
                     method=method,
                 )
                 if store_params is not None:
@@ -381,13 +389,12 @@ class RealSessionClient(SessionClient):
                         )
                 return response
 
+            self._network.request = request
             self._network.snode_batch_request = bounded
 
         def __exit__(self, *exc_info) -> None:
-            try:
-                delattr(self._network, "snode_batch_request")
-            except AttributeError:
-                self._network.snode_batch_request = self._original
+            del self._network.request
+            del self._network.snode_batch_request
 
     def _bounded_requests(self, budget: float) -> "RealSessionClient._Budget":
         if self._session is None:

@@ -279,6 +279,38 @@ class TestOfflineSwarmContract:
         # Peer send, bridge's first lookup, bridge's refresh after failure.
         assert len(lookups) == 3
 
+    async def test_malformed_swarm_node_refreshes_selection(self, bridge):
+        from medre.adapters.session.protocols import SessionClientError
+
+        session = bridge.raw_session()
+        session.our_swarm = {"ip": "10.0.0.2", "port": "invalid"}
+        session.swarms_cache[session.session_id] = [session.our_swarm]
+        with pytest.raises(SessionClientError):
+            bridge.poll(0, "", 0.25)
+        assert bridge.poll(0, "", 0.25).messages == ()
+
+    async def test_cold_seed_and_swarm_requests_honor_subsecond_budget(
+        self, swarm, bridge, monkeypatch
+    ):
+        from session_python.network import SessionNetwork
+
+        timeouts = []
+
+        def request(network, method, url, json_data, headers=None, timeout=10):
+            timeouts.append(timeout)
+            return {}
+
+        monkeypatch.setattr(SessionNetwork, "request", request)
+
+        def seeds(network):
+            network.request("POST", "http://example.invalid", {}, timeout=8)
+            return [{"public_ip": "10.0.0.1", "storage_port": 443}]
+
+        monkeypatch.setattr(SessionNetwork, "get_snodes_from_seeds", seeds)
+        bridge.poll(0, "", 0.25)
+        assert timeouts == [0.25]
+        assert [t for name, _, t in swarm.requests if name == "retrieve"] == [0.25]
+
     async def test_budget_bounds_each_swarm_request(self, swarm, bridge, peer):
         peer.send(bridge.own_session_id(), "bounded", 30.0)
         bridge.poll(0, "", 7.0)
