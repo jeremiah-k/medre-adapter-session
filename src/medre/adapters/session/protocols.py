@@ -54,22 +54,31 @@ class InboundMessage:
 class PollBatch:
     """One namespace retrieval the adapter can act on.
 
-    ``last_hash`` is the hash of the last message the adapter can OBSERVE
-    in this batch — the head of the returned messages, never an SDK-internal
-    cursor. The adapter advances its durable checkpoint to this hash only
-    after every message of the batch is durably admitted or counted as a
-    duplicate; an empty batch reports ``None`` and never moves a cursor.
+    Records arrive in retrieval order. ``messages`` is the SETTLED PREFIX
+    of that order: every decrypted text record before the first record the
+    client could not settle. ``last_hash`` is the hash of the last settled
+    record — text or observed non-text — and never names a record the
+    swarm still holds unresolved; an empty settled prefix reports ``None``
+    and never moves a cursor. The adapter advances its durable checkpoint
+    to ``last_hash`` only after every message of the batch is durably
+    admitted or counted as a duplicate.
 
     ``non_text_count`` reports typing indicators, receipts, unsends and
-    request responses observed in the window but not carried as text. They
-    are counted, never admitted; because the cursor follows admitted text
-    only, a batch whose head is non-text re-retrieves that window on the
-    next cycle rather than skipping content it cannot observe.
+    request responses settled in the window but not carried as text. They
+    are counted, never admitted; their hashes still anchor the checkpoint
+    so an observed window is not re-retrieved forever.
+
+    ``unresolved_count`` reports the bounded gap: records the client could
+    not decrypt or parse, starting at the first one (the prefix stops
+    there, so the count is 0 or 1). The window re-retrieves until the
+    record expires from the swarm store; the gap is observable in client
+    diagnostics instead of silently skipped.
     """
 
     messages: tuple[InboundMessage, ...]
     last_hash: str | None = None
     non_text_count: int = 0
+    unresolved_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,8 +135,9 @@ class SessionClient(Protocol):
       durable cursor, never an SDK-internal value; the client must not
       consult or preserve SDK cursor state across calls. ``timeout_seconds``
       bounds the blocking request so the worker cannot hang on a stalled
-      node. ``last_hash`` in the returned batch names an observed message
-      hash, never a silently-skipped one.
+      node. ``last_hash`` in the returned batch names a settled record
+      hash at or before the first unresolved record, never a
+      silently-skipped one.
     * ``send`` submits one text to one allowlisted peer and returns the
       swarm receipt; it must never promote a local submission into a
       recipient-delivery fact.

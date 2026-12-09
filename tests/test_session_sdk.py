@@ -182,14 +182,62 @@ class TestOfflineSwarmContract:
         self, swarm, bridge, peer
     ):
         # A peer's typing indicator is deposited through the raw SDK; the
-        # adapter's client exposes no typing surface of its own.
+        # adapter's client exposes no typing surface of its own. The record
+        # stays a settled observation: its hash is reported as the batch
+        # head so an adapter-owned cursor advances past it instead of
+        # re-retrieving the same window forever.
         peer.raw_session().show_typing_indicator(bridge.own_session_id())
         batch = bridge.poll(0, "", 30.0)
         assert batch.messages == ()
         assert batch.non_text_count == 1
-        assert batch.last_hash is None
+        assert batch.unresolved_count == 0
+        assert isinstance(batch.last_hash, str) and batch.last_hash
+        resumed = bridge.poll(0, batch.last_hash, 30.0)
+        assert resumed.messages == ()
+        assert resumed.non_text_count == 0
+        retrieves = [params for name, params, _ in swarm.requests if name == "retrieve"]
+        assert retrieves[-1]["lastHash"] == batch.last_hash
 
-    async def test_cursor_is_passed_to_the_swarm_and_sdk_state_is_overwritten(
+    async def test_poll_stops_at_the_first_unresolved_record(
+        self, swarm, bridge, peer
+    ):
+        """A record the SDK cannot parse bounds the settled prefix.
+
+        A window headed by an unparseable record settles nothing: the
+        client reports the gap and no cursor hash, so the window
+        re-retrieves instead of skipping the record, even when parseable
+        content follows it.
+        """
+        swarm.deposit_garbage(bridge.own_session_id(), 0, "bad-head")
+        peer.send(bridge.own_session_id(), "behind the gap", 30.0)
+        blocked = bridge.poll(0, "", 30.0)
+        assert blocked.messages == ()
+        assert blocked.last_hash is None
+        assert blocked.unresolved_count == 1
+        # The unchanged cursor re-retrieves the same window; the parseable
+        # record behind the gap is never silently skipped.
+        again = bridge.poll(0, "", 30.0)
+        assert again.unresolved_count == 1
+        assert again.last_hash is None
+
+    async def test_poll_settles_the_prefix_before_a_tail_gap(
+        self, swarm, bridge, peer
+    ):
+        """Parsed records before a gap still settle up to their own hash."""
+        peer.send(bridge.own_session_id(), "good one", 30.0)
+        peer.send(bridge.own_session_id(), "good two", 30.0)
+        swarm.deposit_garbage(bridge.own_session_id(), 0, "bad-tail")
+        prefix = bridge.poll(0, "", 30.0)
+        assert [msg.body for msg in prefix.messages] == ["good one", "good two"]
+        assert prefix.unresolved_count == 1
+        assert prefix.last_hash == prefix.messages[-1].hash
+        # The cursor never advanced past the gap: resuming from the prefix
+        # head re-retrieves the unresolved record and settles nothing new.
+        resumed = bridge.poll(0, prefix.last_hash, 30.0)
+        assert resumed.messages == ()
+        assert resumed.unresolved_count == 1
+
+    async def test_cursor_is_passed_to_the_swarm_and_replays_from_an_earlier_hash(
         self, swarm, bridge, peer
     ):
         peer.send(bridge.own_session_id(), "one", 30.0)
@@ -202,25 +250,12 @@ class TestOfflineSwarmContract:
         assert second.messages == ()
         retrieves = [params for name, params, _ in swarm.requests if name == "retrieve"]
         assert retrieves[-1]["lastHash"] == first.last_hash
-
-    async def test_undecryptable_messages_are_reported_by_the_observed_head_only(
-        self, swarm, bridge, peer
-    ):
-        """The SDK skips failed parses AND advances its in-memory cursor.
-
-        The batch head follows observed messages so an adapter-owned cursor
-        never skips a message the swarm still holds; the raw SDK cursor is
-        shown to be untrustworthy for exactly this reason.
-        """
-        peer.send(bridge.own_session_id(), "good one", 30.0)
-        swarm.deposit_garbage(bridge.own_session_id(), 0, "bad")
-        batch = bridge.poll(0, "", 30.0)
-        assert [msg.body for msg in batch.messages] == ["good one"]
-        assert batch.last_hash == batch.messages[-1].hash
-        # The SDK's own in-memory cursor ran past the unparseable message.
-        sdk_cursor = bridge.raw_session().last_hashes[0]
-        assert sdk_cursor == "bad"
-        assert sdk_cursor != batch.last_hash
+        # An earlier adapter-owned cursor replays the window: the supplied
+        # hash reaches the swarm, not any internally retained state.
+        earlier = bridge.poll(0, first.messages[0].hash, 30.0)
+        assert [msg.body for msg in earlier.messages] == ["two"]
+        retrieves = [params for name, params, _ in swarm.requests if name == "retrieve"]
+        assert retrieves[-1]["lastHash"] == first.messages[0].hash
 
     async def test_budget_bounds_each_swarm_request(self, swarm, bridge, peer):
         peer.send(bridge.own_session_id(), "bounded", 30.0)

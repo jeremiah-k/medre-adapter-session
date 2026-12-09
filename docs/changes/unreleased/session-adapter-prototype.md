@@ -8,6 +8,11 @@
   stalled-poll bound and the ambiguous-send classification, the relay
   attribution renderer, the network-free fake, and the stopped-state
   declaration.
+- Retrieval settles as a bounded ordered prefix: the client drives the raw
+  swarm retrieval and classifies each record itself, so a batch and its
+  checkpoint never extend past the first record the client cannot decrypt
+  or parse, observed non-text hashes anchor the checkpoint, and the
+  unresolved gap is reported by count.
 - First-cut limits: plain text to allowlisted one-to-one peers only. No
   groups, attachments, replies, reactions, read receipts, typing
   indicators, edits, or deletes. No account creation and no live tier; the

@@ -7,15 +7,19 @@ boundary is re-mapped to the protocol's typed, secret-free errors; SDK
 exception text is never surfaced because it can carry wire details.
 
 Cursor discipline: the SDK keeps retrieval cursors in memory on the
-``Session`` object and advances them past messages it failed to parse.
-This client overwrites ``Session.last_hashes`` with the adapter-owned
-durable cursor before every poll and reports the batch head as the last
-message the adapter can OBSERVE, never the SDK's internal value, so the
-adapter's checkpoint can never skip content the swarm still holds.
+``Session`` object and silently advances them past records it failed to
+parse, so this client owns the raw retrieval boundary. It submits the
+retrieve request with the adapter-owned durable cursor and settles each
+raw record in retrieval order itself, reporting only the settled PREFIX
+of the window: the batch and its ``last_hash`` never extend past the
+first record the client cannot decrypt or parse, so the adapter's
+checkpoint can never skip content the swarm still holds.
 """
 
 from __future__ import annotations
 
+import binascii
+import json
 from typing import Any
 
 from medre.adapters.session.config import SessionConfig, parse_session_id
@@ -30,6 +34,10 @@ from medre.adapters.session.protocols import (
 )
 
 __all__ = ["RealSessionClient"]
+
+
+class _UnresolvedRecord(Exception):
+    """Internal: one raw retrieval record could not be settled."""
 
 
 class RealSessionClient(SessionClient):
@@ -92,48 +100,178 @@ class RealSessionClient(SessionClient):
         session = self._session
         if session is None:
             raise SessionClientPermanentError("the Session client is not open")
-        # Adapter-owned cursors: the SDK never carries cursor state across
-        # calls; its in-memory value is overwritten with the durable one.
-        session.last_hashes[namespace] = cursor_hash
         try:
-            from session_python.polling import Poller
-
-            with self._bounded_requests(timeout_seconds):
-                batch = Poller(session, [namespace]).poll()
-        except ValueError:
-            raise SessionClientPermanentError(
-                "the Session client cannot retrieve with its current state"
-            ) from None
-        except SessionClientError:
-            raise
+            from session_python.crypto import (
+                decrypt_with_session_protocol,
+                remove_message_padding,
+            )
+            from session_python.polling import get_snode_signature_params
+            from session_python.protobuf.signalservice_pb2 import (
+                Content,
+                Envelope,
+                WebSocketMessage,
+            )
         except Exception:
             raise SessionClientError(
-                "the Session swarm did not answer the retrieval"
+                "the Session retrieval machinery is unavailable"
             ) from None
+        if not session.keys or not session.session_id:
+            raise SessionClientPermanentError(
+                "the Session client cannot retrieve with its current state"
+            )
+
+        with self._bounded_requests(timeout_seconds):
+            try:
+                swarm = session.get_our_swarm()
+            except ValueError:
+                raise SessionClientPermanentError(
+                    "the Session client cannot retrieve with its current state"
+                ) from None
+            except Exception:
+                raise SessionClientError(
+                    "the Session swarm did not answer the retrieval"
+                ) from None
+            try:
+                signature = get_snode_signature_params(session.keys, "retrieve", namespace)
+            except Exception:
+                raise SessionClientError(
+                    "the Session swarm did not answer the retrieval"
+                ) from None
+            snode = {
+                "public_ip": swarm["ip"],
+                "storage_port": int(swarm["port"]),
+            }
+            subrequests = [
+                {
+                    "method": "retrieve",
+                    "params": {
+                        "pubkey": session.session_id,
+                        "lastHash": cursor_hash,
+                        "namespace": namespace,
+                        "maxSize": -1,
+                        "timestamp": signature["timestamp"],
+                        "signature": signature["signature"],
+                        "pubkey_ed25519": signature["pubkey_ed25519"],
+                    },
+                }
+            ]
+            try:
+                results = session.network.snode_batch_request(
+                    snode=snode, requests_list=subrequests
+                )
+            except SessionClientError:
+                raise
+            except Exception:
+                raise SessionClientError(
+                    "the Session swarm did not answer the retrieval"
+                ) from None
+
         messages: list[InboundMessage] = []
         non_text = 0
-        for raw in batch:
-            if raw.get("namespace") != namespace:
-                continue
-            if raw.get("type") != "data" or raw.get("body") is None:
-                # Typing indicators, receipts, unsends and request
-                # responses: observed, counted, never carried as text.
-                non_text += 1
-                continue
-            messages.append(
-                InboundMessage(
-                    hash=raw["hash"],
+        unresolved = 0
+        last_hash: str | None = None
+        for record in self._retrieved_records(results):
+            hash_ = record.get("hash")
+            if not isinstance(hash_, str) or not hash_:
+                unresolved = 1
+                break
+            try:
+                settled = self._settle_record(
+                    record,
                     namespace=namespace,
-                    timestamp_ms=raw.get("timestamp", 0),
-                    sender=raw.get("from", ""),
-                    body=raw.get("body", ""),
-                    sync_target=raw.get("syncTarget"),
+                    keys=session.keys,
+                    decrypt=decrypt_with_session_protocol,
+                    unpad=remove_message_padding,
+                    content_cls=Content,
+                    envelope_cls=Envelope,
+                    request_cls=WebSocketMessage,
                 )
-            )
-        last_hash = messages[-1].hash if messages else None
+            except _UnresolvedRecord:
+                unresolved = 1
+                break
+            if isinstance(settled, InboundMessage):
+                messages.append(settled)
+            else:
+                # Typing indicators, receipts, unsends and request
+                # responses: settled observations, counted, never carried
+                # as text; their hash still anchors the checkpoint.
+                non_text += 1
+            last_hash = hash_
         return PollBatch(
-            messages=tuple(messages), last_hash=last_hash, non_text_count=non_text
+            messages=tuple(messages),
+            last_hash=last_hash,
+            non_text_count=non_text,
+            unresolved_count=unresolved,
         )
+
+    @staticmethod
+    def _retrieved_records(results: Any) -> list[dict]:
+        """Extract one namespace's raw records, mirroring the SDK's shaping."""
+        if not isinstance(results, list) or not results:
+            return []
+        result = results[0]
+        if not isinstance(result, dict) or result.get("code") != 200:
+            return []
+        body = result.get("body", "{}")
+        if isinstance(body, str):
+            try:
+                body = json.loads(body)
+            except Exception:
+                body = {}
+        if not isinstance(body, dict):
+            return []
+        messages = body.get("messages", [])
+        return messages if isinstance(messages, list) else []
+
+    @staticmethod
+    def _settle_record(
+        record: dict,
+        *,
+        namespace: int,
+        keys,
+        decrypt,
+        unpad,
+        content_cls,
+        envelope_cls,
+        request_cls,
+    ) -> InboundMessage | None:
+        """Decrypt and classify one raw record in retrieval order.
+
+        Returns the text :class:`InboundMessage`, or ``None`` for a settled
+        non-text observation. Raises :class:`_UnresolvedRecord` when the
+        record cannot be settled; the caller stops the prefix there.
+        """
+        data_b64 = record.get("data")
+        if not data_b64:
+            raise _UnresolvedRecord("no envelope data")
+        try:
+            parsed = request_cls.FromString(binascii.a2b_base64(data_b64))
+            if (
+                parsed.type != request_cls.Type.REQUEST
+                or not parsed.request.body
+            ):
+                raise _UnresolvedRecord("not a message request")
+            envelope = envelope_cls.FromString(parsed.request.body)
+            if not envelope.content:
+                raise _UnresolvedRecord("no envelope content")
+            plaintext_padded, sender = decrypt(keys, envelope.content)
+            content = content_cls.FromString(unpad(plaintext_padded))
+        except _UnresolvedRecord:
+            raise
+        except Exception:
+            raise _UnresolvedRecord("undecryptable") from None
+        if content.HasField("dataMessage"):
+            return InboundMessage(
+                hash=record.get("hash"),
+                namespace=namespace,
+                timestamp_ms=envelope.timestamp,
+                sender=sender,
+                body=content.dataMessage.body,
+                sync_target=content.dataMessage.syncTarget or None,
+            )
+        # Typing messages, unsends, read receipts, request responses and
+        # any other content shape are settled non-text observations.
+        return None
 
     # --- submission -----------------------------------------------------------
 
