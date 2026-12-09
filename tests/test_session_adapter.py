@@ -348,6 +348,32 @@ class TestAdmissionAndCursors:
         assert harness.checkpoint(0) is None
         await harness.stop()
 
+    async def test_unrepresentable_timestamps_do_not_wedge_the_batch(self, harness):
+        # An allowlisted peer controls its envelope timestamp; a value
+        # outside datetime's range cannot become a canonical event. One
+        # such record is counted as filtered and the rest of the batch
+        # still settles, so the checkpoint advances past it instead of
+        # re-retrieving the same window forever.
+        await harness.start()
+        harness.client.script_poll(
+            0,
+            (
+                message("huge-1", body="unconvertible", timestamp_ms=253402300800000),
+                message("ok-1", body="fine"),
+            ),
+            last_hash="ok-1",
+        )
+        await harness.wait_admitted(1)
+        await wait_until(lambda: harness.checkpoint(0) is not None)
+        assert harness.checkpoint(0)[0] == "ok-1"
+        assert harness.transports[0].diagnostics()["ingress_failures"] == 0
+        counts = harness.adapter.diagnostics()
+        assert counts["filtered_inbound"] >= 1
+        assert [event.payload["text"] for event, _ in harness.seams.admitted] == [
+            "fine"
+        ]
+        await harness.stop()
+
 
 def rendering(
     text="hello", channel=PEER, provenance: DeliveryAttemptProvenance | None = None

@@ -215,7 +215,16 @@ class SessionAdapter(AdapterContract):
                 self._filtered_inbound += 1
                 continue
             peer = self._configured_spelling(msg.sender)
-            event = message_event(self.adapter_id, peer=peer, msg=msg)
+            try:
+                event = message_event(self.adapter_id, peer=peer, msg=msg)
+            except (OverflowError, OSError, ValueError):
+                # A sender-controlled envelope timestamp outside datetime's
+                # range cannot become a canonical event. The record is a
+                # terminal malformed observation: counted, never admitted,
+                # and never allowed to wedge the namespace, so the batch
+                # keeps settling and the checkpoint advances past it.
+                self._filtered_inbound += 1
+                continue
             provenance: IngressProvenance = (
                 "recovered" if self._first_use.get(namespace) else "live"
             )
