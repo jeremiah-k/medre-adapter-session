@@ -74,6 +74,23 @@ async def stop_cleanly(transport: SessionTransport) -> None:
     await transport.stop(timeout=5.0)
 
 
+def _threads_waiting_on(transport: SessionTransport) -> int:
+    """Threads whose stack is blocked waiting on the transport exit event."""
+    import sys
+    import threading
+
+    frames = sys._current_frames()
+    count = 0
+    for thread in threading.enumerate():
+        frame = frames.get(thread.ident)
+        while frame is not None:
+            if frame.f_locals.get("self") is transport._exited:
+                count += 1
+                break
+            frame = frame.f_back
+    return count
+
+
 class TestLifecycle:
     async def test_start_opens_the_client_on_the_worker_and_stop_joins_it(
         self, client, batches
@@ -516,6 +533,10 @@ class TestSends:
         with pytest.raises(RuntimeError, match="retained"):
             await transport.stop(timeout=0.05)
         assert transport.health_snapshot() == "failed"
+        # No thread is left blocked waiting for the worker exit event: the
+        # shutdown wait must not occupy an executor thread past its
+        # deadline.
+        assert _threads_waiting_on(transport) == 0
         assert await sender == receipt("in-flight-1")
         # A later stop joins the finished worker and closes the client.
         await transport.stop(timeout=5.0)

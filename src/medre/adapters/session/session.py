@@ -209,6 +209,7 @@ class SessionTransport:
         self._jobs: queue.Queue[_Job] = queue.Queue()
         self._retire = threading.Event()
         self._exited = threading.Event()
+        self._exit_notify: asyncio.Event | None = None
         self._thread: threading.Thread | None = None
         self._poll_task: asyncio.Task[None] | None = None
         self._backoff = config.poll_interval_seconds
@@ -253,6 +254,7 @@ class SessionTransport:
         self._loop = loop
         self._retire = threading.Event()
         self._exited = threading.Event()
+        self._exit_notify = asyncio.Event()
         self._jobs = queue.Queue()
         self._thread = threading.Thread(
             target=self._worker_main,
@@ -330,6 +332,18 @@ class SessionTransport:
                 except Exception:
                     _logger.warning("Session client did not close cleanly")
             self._exited.set()
+            self._notify_exit()
+
+    def _notify_exit(self) -> None:
+        """Wake loop-side joins from the worker thread itself."""
+        loop = self._loop
+        notify = self._exit_notify
+        if loop is not None and notify is not None:
+            try:
+                loop.call_soon_threadsafe(notify.set)
+            except RuntimeError:
+                # The loop closed during shutdown; nobody is waiting.
+                pass
 
     def _run_job(self, client: SessionClient, job: _Job):
         if client is None:
@@ -638,8 +652,13 @@ class SessionTransport:
             return True
         if remaining <= 0:
             return False
+        # The worker notifies the loop when it exits, so a join that gives
+        # up leaves no blocked wait behind in an executor thread.
+        notify = self._exit_notify
+        if notify is None:
+            return False
         try:
-            await asyncio.wait_for(asyncio.to_thread(self._exited.wait), remaining)
+            await asyncio.wait_for(notify.wait(), remaining)
         except TimeoutError:
             return False
         return True
@@ -648,8 +667,10 @@ class SessionTransport:
         self._retire.set()
         if self._poll_task is not None and not self._poll_task.done():
             self._poll_task.cancel()
-        asyncio.get_running_loop()
-        await asyncio.wait_for(asyncio.to_thread(self._exited.wait), 5.0)
+        notify = self._exit_notify
+        if notify is None:
+            raise AdapterSendError("Session transport was never started")
+        await asyncio.wait_for(notify.wait(), 5.0)
 
     # --- observations -------------------------------------------------------
 
