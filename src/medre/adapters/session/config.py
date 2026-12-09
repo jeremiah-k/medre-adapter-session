@@ -6,6 +6,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Self, cast
+from urllib.parse import urlsplit
 
 from medre.config.errors import ConfigValidationError
 from medre.config.model import GenericAdapterRuntimeConfig
@@ -42,6 +43,20 @@ def parse_session_id(value: object) -> str:
 def session_id_key(value: str) -> str:
     """Lowercase key for allowlist and destination comparisons."""
     return value.lower()
+
+
+def redact_proxy_url(url: str) -> str:
+    """Startup-diagnostic form of a proxy URL without any userinfo.
+
+    Credentials in the userinfo component never reach diagnostics; scheme,
+    host and port are enough to recognize the deployment's network option.
+    The configured value itself keeps the full URL for the client.
+    """
+    split = urlsplit(url)
+    netloc = split.netloc
+    if "@" in netloc:
+        netloc = netloc.rsplit("@", 1)[1]
+    return f"{split.scheme}://{netloc}"
 
 
 def destination_validator(destination: Any) -> None:
@@ -234,7 +249,7 @@ class SessionConfig:
             ],
         ]
         if self.proxy:
-            rows[0].append({"name": "proxy", "value": self.proxy})
+            rows[0].append({"name": "proxy", "value": redact_proxy_url(self.proxy)})
         if sdk_version:
             rows[0].append(
                 {

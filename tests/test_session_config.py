@@ -155,6 +155,19 @@ class TestSecretHandling:
         assert "fuzzy" not in rendered
         assert PEER in rendered
 
+    def test_proxy_startup_fact_carries_no_userinfo(self):
+        config = make_config(
+            proxy="http://alice:s3cret@proxy.example.org:8080"
+        ).validate()
+        rows = config.startup_info()["rows"][0]
+        proxy_row = next(row for row in rows if row["name"] == "proxy")
+        assert "s3cret" not in proxy_row["value"]
+        assert "alice" not in proxy_row["value"]
+        assert "proxy.example.org:8080" in proxy_row["value"]
+        assert proxy_row["value"].startswith("http://")
+        # The full URL stays on the config for the client.
+        assert config.proxy == "http://alice:s3cret@proxy.example.org:8080"
+
     def test_validate_credentials_refuses_to_start_without_a_mnemonic(self):
         with pytest.raises(RuntimeError, match="mnemonic"):
             make_config(mnemonic="").validate_credentials()
