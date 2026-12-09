@@ -9,7 +9,7 @@ import asyncio
 import logging
 
 import pytest
-from conftest import NOW, PEER, PEER_OTHER, TEST_MNEMONIC, make_config
+from conftest import NOW, PEER, PEER_OTHER, PEER_UPPER, TEST_MNEMONIC, make_config
 from medre.core.contracts import (
     AdapterContext,
     DuplicateEventError,
@@ -318,6 +318,61 @@ class TestAdmissionAndCursors:
         assert len(harness.seams.admitted) == 1
         await harness.stop()
 
+    async def test_partial_batch_failure_retries_only_the_tail(self):
+        # Admission commits the first message and fails on the second: the
+        # cursor stays put, the swarm re-delivers the batch, the admitted
+        # message dedupes, the tail admits, and the checkpoint lands on the
+        # batch head only after the whole batch settles.
+        unit = Harness()
+        original_admit = unit.seams.admit
+        attempted: list[str] = []
+
+        async def failing_admit(event, provenance, attachment=None):
+            attempted.append(event.event_id)
+            if event.event_id.endswith(":part-2") and len(attempted) == 2:
+                raise RuntimeError("admission storage failed")
+            return await original_admit(event, provenance, attachment)
+
+        unit.seams.admit = failing_admit
+        await unit.start()
+        unit.client.script_poll(
+            0, (message("part-1"), message("part-2")), last_hash="part-2"
+        )
+        await wait_until(
+            lambda: unit.transports[0].diagnostics()["ingress_failures"] >= 1,
+            timeout=5.0,
+        )
+        assert unit.checkpoint(0) is None
+        part_1 = f"session:session-test:{PEER}:part-1"
+        # The durable store now refuses the already-admitted head, and the
+        # unchanged cursor re-delivers the batch.
+        unit.seams.raise_duplicate = part_1
+        unit.client.script_poll(
+            0, (message("part-1"), message("part-2")), last_hash="part-2"
+        )
+        await unit.wait_admitted(2)
+        await wait_until(lambda: unit.checkpoint(0) is not None)
+        assert unit.checkpoint(0)[0] == "part-2"
+        admitted_ids = [event.event_id for event, _ in unit.seams.admitted]
+        assert admitted_ids == [part_1, f"session:session-test:{PEER}:part-2"]
+        assert unit.adapter.diagnostics()["duplicate_inbound"] == 1
+        await unit.stop()
+
+    async def test_sender_casing_folds_to_the_configured_spelling(self, harness):
+        # The allowlist compares Session IDs case-insensitively, and the
+        # event identity uses the configured spelling, so a redelivery of
+        # the same swarm hash with a different peer-ID casing produces the
+        # same event instead of a second durable one.
+        await harness.start()
+        harness.client.script_poll(
+            0, (message("case-1", sender=PEER_UPPER),), last_hash="case-1"
+        )
+        await harness.wait_admitted(1)
+        event, _ = harness.seams.admitted[0]
+        assert event.event_id == f"session:session-test:{PEER}:case-1"
+        assert event.source_channel_id == PEER
+        await harness.stop()
+
     async def test_sync_copies_own_echoes_and_foreign_peers_are_filtered(self, harness):
         await harness.start()
         harness.client.script_poll(
@@ -424,7 +479,13 @@ class TestDelivery:
         await oversize.start()
         with pytest.raises(AdapterPermanentError):
             await oversize.adapter.deliver(rendering(text="x" * 51))
+        # The byte budget counts UTF-8 bytes: 26 é characters are 52 bytes.
+        with pytest.raises(AdapterPermanentError):
+            await oversize.adapter.deliver(rendering(text="é" * 26))
         await oversize.stop()
+        # No refused destination or body ever reached the client.
+        assert harness.client.send_calls == []
+        assert oversize.client.send_calls == []
         await harness.stop()
 
     async def test_deliver_after_stop_is_refused(self, harness):
