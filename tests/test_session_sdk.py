@@ -267,12 +267,22 @@ class TestOfflineSwarmContract:
         stores = [t for name, _, t in swarm.requests if name == "store"]
         assert stores and all(t <= 7 for t in stores)
 
+    async def test_send_budget_narrows_the_sdk_store_timeouts(
+        self, swarm, bridge, peer
+    ):
+        # The SDK store path hardcodes a five-second timeout; a send under
+        # five seconds proves the budget actually narrows it, which the
+        # wider poll budget alone could pass accidentally.
+        peer.send(bridge.own_session_id(), "setup", 30.0)
+        before = len(swarm.requests)
+        bridge.send(peer.own_session_id(), "narrowed", 2.0)
+        stores = [t for name, _, t in swarm.requests[before:] if name == "store"]
+        assert stores and all(t == 2 for t in stores)
+
     async def test_client_errors_are_typed_and_secret_free(self, swarm, bridge):
         from medre.adapters.session.protocols import SessionClientPermanentError
 
-        with pytest.raises(SessionClientPermanentError):
+        with pytest.raises(SessionClientPermanentError) as exc_info:
             bridge.send("not-a-session-id", "x", 30.0)
-        # The error text never carries the account seed.
-        assert bridge_mnemonic() not in str(
-            SessionClientPermanentError("the recipient Session ID is invalid")
-        )
+        # The raised error's own text never carries the account seed.
+        assert bridge_mnemonic() not in str(exc_info.value)
