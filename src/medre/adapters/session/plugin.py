@@ -26,7 +26,7 @@ def adapter_spec() -> AdapterSpec:
         transport="session",
         api_version=ADAPTER_API_VERSION,
         config=SymbolRef(f"{package}.config", "SessionConfig"),
-        runtime_config=None,
+        runtime_config=SymbolRef(f"{package}.config", "SessionRuntimeConfig"),
         adapter=SymbolRef(f"{package}.adapter", "SessionAdapter"),
         fake_adapter=SymbolRef(f"{package}.fake", "FakeSessionAdapter"),
         renderer_factory=SymbolRef(f"{package}.renderer", "build_session_renderer"),

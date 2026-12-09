@@ -3,7 +3,7 @@
 import dataclasses
 
 import pytest
-from conftest import PEER, PEER_OTHER, PEER_UPPER, make_config
+from conftest import PEER, PEER_OTHER, PEER_UPPER, TEST_MNEMONIC, make_config
 from medre.config.routes import RouteDestinationConfig
 
 from medre.adapters.session.config import (
@@ -161,6 +161,116 @@ class TestSecretHandling:
 
     def test_validate_credentials_passes_with_a_mnemonic(self):
         make_config().validate_credentials()
+
+
+class TestSeedBoundary:
+    """The seed reaches the adapter only through the environment override."""
+
+    def test_wrapper_rejects_a_mnemonic_configuration_key(self):
+        from medre.adapters.session.config import SessionRuntimeConfig
+
+        with pytest.raises(
+            Exception, match="MEDRE_ADAPTER__SESSION__MNEMONIC"
+        ) as exc_info:
+            SessionRuntimeConfig.from_dict(
+                "session_bridge", {"peers": [PEER], "mnemonic": TEST_MNEMONIC}
+            )
+        assert "configuration" in str(exc_info.value)
+
+    def test_wrapper_loads_config_without_a_seed(self):
+        from medre.adapters.session.config import SessionRuntimeConfig
+
+        wrapper = SessionRuntimeConfig.from_dict(
+            "session_bridge", {"peers": [PEER], "display_name": "MEDRE"}
+        )
+        assert wrapper.adapter_id == "session_bridge"
+        assert wrapper.enabled is True
+        assert wrapper.adapter_kind == "real"
+        assert isinstance(wrapper.config, SessionConfig)
+        assert wrapper.config.peers == (PEER,)
+        assert wrapper.config.mnemonic == ""
+
+    def test_wrapper_construction_matches_the_env_override_shape(self):
+        # Core's environment override machinery rebuilds the wrapper with
+        # the generic wrapper's four fields; the seed-free wrapper must
+        # accept exactly that construction.
+        from medre.adapters.session.config import SessionRuntimeConfig
+
+        rebuilt = SessionRuntimeConfig(
+            adapter_id="session_bridge",
+            enabled=True,
+            adapter_kind="real",
+            config=make_config(),
+        )
+        assert rebuilt.adapter_id == "session_bridge"
+        assert rebuilt.config is not None
+
+    def test_spec_routes_yaml_through_the_seed_free_wrapper(self):
+        from medre.adapters.session.config import SessionRuntimeConfig
+        from medre.adapters.session.plugin import adapter_spec
+
+        spec = adapter_spec()
+        assert spec.runtime_config is not None
+        assert spec.runtime_config.load() is SessionRuntimeConfig
+
+    def test_deployment_loader_refuses_a_yaml_seed(self, tmp_path):
+        from medre.config.loader import parse_runtime_config
+        from medre.config.paths import MedrePaths
+
+        paths = MedrePaths(
+            config_dir=tmp_path,
+            config_file=tmp_path / "medre.yaml",
+            state_dir=tmp_path / "state",
+            data_dir=tmp_path / "data",
+            cache_dir=tmp_path / "cache",
+            log_dir=tmp_path / "log",
+            database_path=tmp_path / "state" / "medre.db",
+        )
+        data = {
+            "runtime": {"name": "probe"},
+            "adapters": {
+                "session": {"session_bridge": {"peers": [PEER], "mnemonic": "words"}}
+            },
+        }
+        with pytest.raises(Exception, match="MEDRE_ADAPTER__SESSION__MNEMONIC"):
+            parse_runtime_config(data, paths)
+        # The same deployment loads cleanly once the key is gone; the seed
+        # then arrives only through the environment override machinery.
+        data["adapters"]["session"]["session_bridge"].pop("mnemonic")
+        config = parse_runtime_config(data, paths)
+        adapter = dict(config.adapters.groups())["session"]["session_bridge"]
+        assert isinstance(adapter.config, SessionConfig)
+        assert adapter.config.mnemonic == ""
+
+    def test_environment_override_still_supplies_the_seed(self, tmp_path, monkeypatch):
+        from medre.config.env import apply_env_overrides
+        from medre.config.loader import parse_runtime_config
+        from medre.config.paths import MedrePaths
+
+        paths = MedrePaths(
+            config_dir=tmp_path,
+            config_file=tmp_path / "medre.yaml",
+            state_dir=tmp_path / "state",
+            data_dir=tmp_path / "data",
+            cache_dir=tmp_path / "cache",
+            log_dir=tmp_path / "log",
+            database_path=tmp_path / "state" / "medre.db",
+        )
+        monkeypatch.setenv("MEDRE_ADAPTER__SESSION_BRIDGE__MNEMONIC", "env words")
+        config = parse_runtime_config(
+            {
+                "runtime": {"name": "probe"},
+                "adapters": {"session": {"session-bridge": {"peers": [PEER]}}},
+            },
+            paths,
+        )
+        config = apply_env_overrides(config, paths)
+        adapter = dict(config.adapters.groups())["session"]["session-bridge"]
+        assert adapter.config.mnemonic == "env words"
+
+    def test_from_dict_rejects_a_seed_too(self):
+        with pytest.raises(Exception, match="MEDRE_ADAPTER__SESSION__MNEMONIC"):
+            SessionConfig.from_dict({"peers": [PEER], "mnemonic": TEST_MNEMONIC})
 
 
 class TestAllowlist:

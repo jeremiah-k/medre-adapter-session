@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Self, cast
 
+from medre.config.errors import ConfigValidationError
 from medre.config.model import GenericAdapterRuntimeConfig
 from medre.core.rendering.attribution import (
     TRUNCATABLE_RELAY_LABELS,
@@ -103,11 +104,8 @@ class SessionConfig:
     def from_dict(cls, data: dict[str, Any]) -> Self:
         return cast(
             Self,
-            GenericAdapterRuntimeConfig.from_transport_dict(
-                data.get("adapter_id", "session"),
-                data,
-                transport="session",
-                config_cls=cls,
+            SessionRuntimeConfig.from_dict(
+                data.get("adapter_id", "session"), data
             ).config,
         )
 
@@ -246,3 +244,37 @@ class SessionConfig:
                 }
             )
         return {"rows": rows}
+
+
+@dataclass(frozen=True)
+class SessionRuntimeConfig(GenericAdapterRuntimeConfig):
+    """Runtime wrapper that keeps the account seed out of configuration.
+
+    The seed reaches the adapter only through the
+    ``MEDRE_ADAPTER__SESSION__MNEMONIC`` environment override, which core
+    applies after loading. A ``mnemonic`` key in a Session YAML block is a
+    total-identity secret in plain configuration, so the boundary refuses
+    it at load time instead of silently accepting the documented-as-off
+    shape. The dataclass fields stay identical to the generic wrapper, so
+    core's environment override machinery can rebuild it unchanged.
+    """
+
+    @classmethod
+    def from_dict(cls, instance_name: str, data: dict[str, Any]) -> Self:
+        if isinstance(data, dict) and "mnemonic" in data:
+            raise ConfigValidationError(
+                "the account seed must be supplied through the "
+                "MEDRE_ADAPTER__SESSION__MNEMONIC environment override, "
+                "never as a configuration key",
+                transport="session",
+                section_path=f"adapters.session.{instance_name}",
+            )
+        return cast(
+            Self,
+            GenericAdapterRuntimeConfig.from_transport_dict(
+                instance_name,
+                data,
+                transport="session",
+                config_cls=SessionConfig,
+            ),
+        )
