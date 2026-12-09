@@ -10,7 +10,7 @@ from medre.core.events.canonical import CanonicalEvent, NativeRef
 from medre.core.events.kinds import EventKind
 from medre.core.events.metadata import EventMetadata, NativeMetadata
 
-from .config import SAMPLE_PEER
+from .config import SAMPLE_PEER, session_id_key
 from .protocols import InboundMessage
 
 SCHEMA_VERSION = 1
@@ -53,9 +53,13 @@ def message_event(
 
     The event ID is derived from the swarm message hash — the stable native
     identity — so a redelivered message across a restart resolves to the
-    same identity and durable admission dedupes it. The peer Session ID is
-    the conversation channel; the sender Session ID is the transport actor.
+    same identity and durable admission dedupes it. The peer identity in
+    the event ID, channel, and native ref is the lowercase Session ID key,
+    so a case-only spelling edit in the allowlist cannot fork a durable
+    identity and double-admit replayed messages. The peer Session ID is the
+    conversation channel; the sender Session ID is the transport actor.
     """
+    peer_key = session_id_key(peer)
     native: dict[str, object] = {
         "schema_version": SCHEMA_VERSION,
         "hash": msg.hash,
@@ -65,19 +69,19 @@ def message_event(
         "sync_target": msg.sync_target,
     }
     return CanonicalEvent(
-        event_id=f"session:{adapter_id}:{peer}:{msg.hash}",
+        event_id=f"session:{adapter_id}:{peer_key}:{msg.hash}",
         event_kind=EventKind.MESSAGE_TEXT,
         schema_version=SCHEMA_VERSION,
         timestamp=timestamp or timestamp_from_ms(msg.timestamp_ms),
         source_adapter=adapter_id,
         source_transport_id=msg.sender,
-        source_channel_id=peer,
+        source_channel_id=peer_key,
         parent_event_id=None,
         lineage=(),
         relations=(),
         payload={"text": msg.body},
         metadata=EventMetadata(native=NativeMetadata(data={"session": native})),
-        source_native_ref=NativeRef(adapter_id, peer, msg.hash, None),
+        source_native_ref=NativeRef(adapter_id, peer_key, msg.hash, None),
     )
 
 

@@ -38,6 +38,18 @@ class TestIdentity:
         assert other_peer_event.event_id != event_for().event_id
         assert other_hash_event.event_id != event_for().event_id
 
+    def test_case_only_spelling_edits_keep_one_identity(self):
+        # The durable identity and channel fields fold the peer to the
+        # lowercase Session ID key, so re-spelling an allowlisted peer in
+        # a different case cannot fork replay identity.
+        upper = event_for(peer=PEER.upper())
+        lower = event_for(peer=PEER.lower())
+        assert upper.event_id == lower.event_id
+        assert upper.source_channel_id == lower.source_channel_id
+        assert upper.source_native_ref.native_channel_id == (
+            lower.source_native_ref.native_channel_id
+        )
+
 
 class TestMapping:
     def test_fields_map_from_the_native_message(self):
