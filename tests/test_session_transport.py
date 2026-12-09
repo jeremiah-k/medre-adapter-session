@@ -444,6 +444,7 @@ class TestSends:
         self, client, batches
     ):
         from medre.core.contracts.adapter import AdapterPermanentError
+
         from medre.adapters.session.protocols import SessionClientPermanentError
 
         client.script_send(
