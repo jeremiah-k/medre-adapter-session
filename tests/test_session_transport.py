@@ -891,6 +891,16 @@ class TestSends:
         await transport.stop(timeout=1.0)
         assert client.opens == 0
 
+    async def test_stop_timeout_rejects_unrepresentable_budgets(self):
+        from medre.adapters.session.protocols import validate_stop_timeout
+
+        with pytest.raises(ValueError):
+            validate_stop_timeout(10**400)
+        with pytest.raises(ValueError):
+            validate_stop_timeout(float("nan"))
+        validate_stop_timeout(0)
+        validate_stop_timeout(5.0)
+
     async def test_stop_waits_for_admission_to_unwind(self, client):
         # A poll batch still being admitted when the stop budget expires
         # keeps the poll task referenced and the shutdown incomplete; a
