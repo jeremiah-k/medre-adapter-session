@@ -584,3 +584,79 @@ class TestDelivery:
             await asyncio.wait_for(deliver, 5.0)
         assert harness.seams.feedback == []
         await harness.stop()
+
+
+async def test_startup_failure_retains_transport_until_cleanup_succeeds():
+    class Transport:
+        own_session_id = OWN_ID
+        stops = 0
+
+        async def start(self):
+            raise RuntimeError("open failed")
+
+        async def stop(self, timeout):
+            self.stops += 1
+            if self.stops == 1:
+                raise RuntimeError("worker retained")
+
+    transport = Transport()
+    adapter = SessionAdapter(make_config(), transport_factory=lambda *args: transport)
+    ctx = build_context(DurableSeams())
+    with pytest.raises(RuntimeError, match="open failed"):
+        await adapter.start(ctx)
+    assert adapter._transport is transport
+    with pytest.raises(RuntimeError, match="retains a worker"):
+        await adapter.start(ctx)
+    await adapter.stop()
+    assert transport.stops == 2
+    assert adapter._transport is None
+    assert adapter.ctx is None
+
+
+async def test_stop_during_checkpoint_load_prevents_late_start():
+    entered, resume = asyncio.Event(), asyncio.Event()
+    ctx = build_context(DurableSeams())
+
+    async def blocked_load(stream):
+        entered.set()
+        await resume.wait()
+        return None
+
+    ctx.load_checkpoint = blocked_load
+    adapter = SessionAdapter(
+        make_config(),
+        transport_factory=lambda *args: pytest.fail("retired start created transport"),
+    )
+    task = asyncio.create_task(adapter.start(ctx))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        with pytest.raises(RuntimeError, match="already started"):
+            await adapter.start(ctx)
+        await adapter.stop()
+        resume.set()
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await asyncio.wait_for(task, 2)
+        assert adapter._transport is None
+        assert adapter.ctx is None
+    finally:
+        resume.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("metadata", ["{}", '{"account": null}', '{"account": "bad"}'])
+async def test_checkpoint_requires_account_binding(harness, metadata):
+    harness.seams.checkpoints["session:session-test:ns0"] = ("saved", metadata)
+    with pytest.raises(AdapterPermanentError, match="valid account identity"):
+        await harness.start()
+    assert harness.client.closed.is_set()
+    assert harness.adapter.ctx is None
+
+
+async def test_checkpoint_account_comparison_is_case_insensitive(harness):
+    harness.seams.checkpoints["session:session-test:ns0"] = (
+        "saved",
+        '{"account": "' + OWN_ID.upper() + '"}',
+    )
+    await harness.start()
+    assert harness.adapter._own_id == OWN_ID
+    await harness.stop()

@@ -714,11 +714,22 @@ class TestSends:
         await stop_cleanly(transport)
 
     async def test_watchdog_leaves_one_outstanding_poll(self, client, batches):
-        # A blocked poll must not accumulate queued duplicates: each later
-        # cycle marks its queued poll expired, so after the block the
-        # worker skips straight to a fresh cycle's poll instead of running
-        # every stale queued one first.
-        client.script_poll(0, delay=0.6, last_hash=None)
+        # A blocked poll retains its outstanding job until settlement.
+        # Backoff cycles must not queue duplicate polls or count the same
+        # stall more than once.
+        import threading
+
+        entered, release = threading.Event(), threading.Event()
+        original_poll = client.poll
+
+        def blocked_first_poll(namespace, cursor, timeout):
+            if not entered.is_set():
+                entered.set()
+                if not release.wait(5):
+                    raise RuntimeError("test gate timed out")
+            return original_poll(namespace, cursor, timeout)
+
+        client.poll = blocked_first_poll  # type: ignore[method-assign]
         config = make_config(
             poll_interval_seconds=0.05,
             poll_max_delay_seconds=0.2,
@@ -733,30 +744,19 @@ class TestSends:
             cursor_provider=lambda ns: "",
             watch_grace_seconds=0.1,
         )
-        import time as _time
-
-        dispatch_times: list[float] = []
-        original_poll = client.poll
-
-        def timed_poll(namespace, cursor, timeout):
-            dispatch_times.append(_time.monotonic())
-            return original_poll(namespace, cursor, timeout)
-
-        client.poll = timed_poll  # type: ignore[method-assign]
         await transport.start()
-        await wait_until(
-            lambda: transport.diagnostics()["stalled_polls"] >= 2, timeout=5.0
-        )
-        await wait_until(
-            lambda: transport.diagnostics()["health"] == "healthy", timeout=5.0
-        )
-        assert len(dispatch_times) >= 2
-        # The first dispatch is the blocked poll; the next one must come
-        # from a fresh cycle after the block, not from a stale queued poll
-        # dispatched the moment the worker recovered.
-        blocked_return = dispatch_times[0] + 0.6
-        assert dispatch_times[1] - blocked_return > 0.02
-        await stop_cleanly(transport)
+        try:
+            await wait_until(entered.is_set)
+            await wait_until(lambda: transport.stalled_polls == 1)
+            assert transport.polls == 1
+            assert transport._jobs.empty()
+            release.set()
+            await wait_until(lambda: transport.health_snapshot() == "healthy")
+            assert transport.stalled_polls == 1
+            assert transport.polls >= 2
+        finally:
+            release.set()
+            await stop_cleanly(transport)
 
     async def test_second_cancellation_during_the_drain_propagates(
         self, client, batches
@@ -954,3 +954,85 @@ class TestSends:
         assert client.send_calls == []
         await stopper
         await stop_cleanly(transport)
+
+
+async def test_stalled_worker_does_not_accumulate_poll_jobs(client, batches):
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+    original_poll = client.poll
+
+    def blocked_poll(*args):
+        entered.set()
+        if not release.wait(5):
+            raise RuntimeError("test gate timed out")
+        return original_poll(*args)
+
+    client.poll = blocked_poll
+    config = make_config(
+        namespaces=(0,),
+        poll_timeout_seconds=0.02,
+        poll_interval_seconds=0.02,
+        poll_max_delay_seconds=0.03,
+    )
+    transport = make_transport(
+        config=config, client=client, batches=batches, watch_grace_seconds=0.01
+    )
+    await transport.start()
+    try:
+        await wait_until(entered.is_set)
+        await wait_until(lambda: transport.stalled_polls == 1)
+        # Multiple complete backoff cycles while the same native job is owned.
+        for _ in range(3):
+            await transport._poll_cycle()
+        assert transport._jobs.empty()
+        assert transport.polls == 1
+    finally:
+        release.set()
+        await transport.stop()
+
+
+@pytest.mark.parametrize(
+    "peer,text", [("05" + "ff" * 32, "message"), (PEER, " "), (PEER, "x" * 8193)]
+)
+async def test_transport_refuses_invalid_send_before_worker_submission(
+    client, batches, peer, text
+):
+    from medre.core.contracts.adapter import AdapterPermanentError
+
+    transport = make_transport(client=client, batches=batches)
+    await transport.start()
+    try:
+        with pytest.raises(AdapterPermanentError):
+            await transport.send(peer, text)
+        assert not client.send_calls
+    finally:
+        await transport.stop()
+
+
+async def test_concurrent_stop_shares_ownership(client, batches):
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+    original_close = client.close
+
+    def blocked_close():
+        entered.set()
+        if not release.wait(5):
+            raise RuntimeError("test gate timed out")
+        original_close()
+
+    client.close = blocked_close
+    transport = make_transport(client=client, batches=batches)
+    await transport.start()
+    first = asyncio.create_task(transport.stop(timeout=5.0))
+    try:
+        await wait_until(entered.is_set)
+        with pytest.raises(RuntimeError, match="owned by another caller"):
+            await transport.stop(timeout=0.02)
+        assert not first.done()
+    finally:
+        release.set()
+        await first
+    await transport.stop()
+    assert client.closes == 1

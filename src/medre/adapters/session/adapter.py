@@ -39,7 +39,11 @@ from medre.core.contracts.adapter import AdapterCapabilities
 from medre.core.ingress import IngressProvenance
 from medre.core.supervision.diagnostic_contract import COMMON_DIAGNOSTIC_KEYS
 
-from medre.adapters.session.config import SessionConfig
+from medre.adapters.session.config import (
+    SessionConfig,
+    parse_session_id,
+    session_id_key,
+)
 from medre.adapters.session.events import message_event
 from medre.adapters.session.profile import CAPABILITIES, VERSION
 from medre.adapters.session.protocols import (
@@ -87,6 +91,8 @@ class SessionAdapter(AdapterContract):
         self._transport: SessionTransport | None = None
         self._transport_factory = transport_factory
         self._accepting = False
+        self._starting = False
+        self._start_retired = False
         self._cursors: dict[int, str] = {}
         self._first_use: dict[int, bool] = {}
         self._checkpoint_metadata: dict[int, str] = {}
@@ -97,10 +103,20 @@ class SessionAdapter(AdapterContract):
         self._admitted_inbound = 0
 
     async def start(self, ctx: AdapterContext) -> None:
+        if self._starting or self._transport is not None:
+            raise RuntimeError("Session adapter is already started or retains a worker")
+        self._starting = True
+        self._start_retired = False
+        try:
+            await self._start(ctx)
+        finally:
+            self._starting = False
+            if self._transport is None:
+                self.ctx = None
+
+    async def _start(self, ctx: AdapterContext) -> None:
         from .session import SessionTransport
 
-        if self._transport is not None:
-            raise RuntimeError("Session adapter is already started")
         self._config.validate_credentials()
         if (
             ctx.admit_inbound is None
@@ -114,6 +130,8 @@ class SessionAdapter(AdapterContract):
         for namespace in self._config.namespaces:
             stream = self._stream(namespace)
             checkpoint = await ctx.load_checkpoint(stream)
+            if self._start_retired:
+                raise RuntimeError("Session startup was interrupted by stop")
             if checkpoint is None:
                 self._cursors[namespace] = ""
                 self._first_use[namespace] = True
@@ -149,7 +167,16 @@ class SessionAdapter(AdapterContract):
         self._transport = transport
         try:
             await transport.start()
-            self._own_id = transport.own_session_id
+            if self._start_retired or self._transport is not transport:
+                raise RuntimeError("Session startup was interrupted by stop")
+            try:
+                self._own_id = session_id_key(
+                    parse_session_id(transport.own_session_id)
+                )
+            except ValueError:
+                raise AdapterPermanentError(
+                    "Session client returned an invalid account identity"
+                ) from None
             self._verify_checkpoint_accounts()
             self._accepting = True
         except BaseException:
@@ -157,8 +184,9 @@ class SessionAdapter(AdapterContract):
                 await transport.stop(timeout=5.0)
             except Exception:
                 ctx.logger.warning("Session startup cleanup retained the worker")
-            if self._transport is transport:
-                self._transport = None
+            else:
+                if self._transport is transport:
+                    self._transport = None
             raise
 
     def _stream(self, namespace: int) -> str:
@@ -185,7 +213,13 @@ class SessionAdapter(AdapterContract):
                     "Invalid Session ingress checkpoint"
                 ) from None
             account = metadata.get("account") if isinstance(metadata, dict) else None
-            if account is not None and account != own:
+            try:
+                checkpoint_account = session_id_key(parse_session_id(account))
+            except ValueError:
+                raise AdapterPermanentError(
+                    "Session checkpoint lacks a valid account identity"
+                ) from None
+            if checkpoint_account != own:
                 raise AdapterPermanentError(
                     "Session checkpoint belongs to a different account; "
                     "operator attention is required"
@@ -205,7 +239,9 @@ class SessionAdapter(AdapterContract):
         own = self._own_id
         self._filtered_inbound += batch.non_text_count
         for msg in batch.messages:
-            if own is not None and (msg.sync_target is not None or msg.sender == own):
+            if own is not None and (
+                msg.sync_target is not None or session_id_key(msg.sender) == own
+            ):
                 # Sync copies are echoes of this account's own sends.
                 self._filtered_inbound += 1
                 self._sync_inbound += 1
@@ -263,6 +299,7 @@ class SessionAdapter(AdapterContract):
         return self._cursors.get(namespace, "")
 
     async def stop(self, timeout: float = 5.0) -> None:
+        self._start_retired = True
         self._accepting = False
         transport = self._transport
         if transport is not None:
@@ -270,6 +307,8 @@ class SessionAdapter(AdapterContract):
             if self._transport is transport:
                 self._transport = None
                 self.ctx = None
+        elif not self._starting:
+            self.ctx = None
 
     async def health_check(self) -> AdapterInfo:
         transport = self._transport

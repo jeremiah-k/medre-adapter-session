@@ -58,22 +58,23 @@ class RealSessionClient(SessionClient):
         try:
             from session_python import Session
 
-            session = Session(proxy=self._config.proxy or None)
-            session.set_mnemonic(
+            self._session = Session(proxy=self._config.proxy or None)
+            self._session.set_mnemonic(
                 self._config.mnemonic, self._config.display_name or None
             )
+            self._own = self._session.get_session_id()
         except ValueError:
+            self.close()
             raise SessionClientPermanentError(
-                "the account seed did not decode; check "
-                "MEDRE_ADAPTER__SESSION__MNEMONIC"
+                "the account seed did not decode; check the Session mnemonic override"
             ) from None
         except Exception:
+            self.close()
             raise SessionClientError("the Session client did not start") from None
-        self._session = session
-        self._own = session.get_session_id()
 
     def close(self) -> None:
         session = self._session
+        self._own = None
         if session is not None:
             self._session = None
             try:

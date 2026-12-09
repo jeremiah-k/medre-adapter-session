@@ -204,6 +204,7 @@ class SessionTransport:
         self._watch_grace = watch_grace_seconds
         self._send_drain = send_drain_seconds
         self._phase = _Phase.NEW
+        self._stop_lock = asyncio.Lock()
         self.state = "unknown"
         self._loop: asyncio.AbstractEventLoop | None = None
         self._jobs: queue.Queue[_Job] = queue.Queue()
@@ -212,6 +213,7 @@ class SessionTransport:
         self._exit_notify: asyncio.Event | None = None
         self._thread: threading.Thread | None = None
         self._poll_task: asyncio.Task[None] | None = None
+        self._stalled_poll: asyncio.Future | None = None
         self._backoff = config.poll_interval_seconds
         self.own_session_id: str | None = None
         self.polls = 0
@@ -266,6 +268,7 @@ class SessionTransport:
             daemon=True,
         )
         self._thread.start()
+        open_job = None
         try:
             open_job = self._submit("open", ())
             own = await asyncio.wait_for(
@@ -273,9 +276,11 @@ class SessionTransport:
                 self.config.connect_timeout_seconds,
             )
         except asyncio.CancelledError:
+            self._abandon_job(open_job)
             await self._bounded_retire()
             raise
         except Exception as exc:
+            self._abandon_job(open_job)
             await self._bounded_retire()
             if isinstance(exc, (SessionClientError, ValueError)):
                 raise
@@ -294,6 +299,18 @@ class SessionTransport:
         self._poll_task = asyncio.create_task(
             self._poll_loop(), name=f"session-poll:{self.config.adapter_id}"
         )
+
+    @staticmethod
+    def _abandon_job(job: _Job | None) -> None:
+        if job is not None:
+            job.abandoned = True
+            job.expire_if_unclaimed()
+            if (
+                job.future is not None
+                and job.future.done()
+                and not job.future.cancelled()
+            ):
+                job.future.exception()
 
     async def _bounded_retire(self) -> None:
         """Best-effort bounded cleanup after a failed startup."""
@@ -445,6 +462,10 @@ class SessionTransport:
 
     async def _poll_cycle(self) -> float:
         """Poll every configured namespace once; return the next sleep."""
+        if self._stalled_poll is not None:
+            if not self._stalled_poll.done():
+                return self._backoff_delay()
+            self._stalled_poll = None
         failure = False
         gap = False
         for namespace in self.config.namespaces:
@@ -465,12 +486,13 @@ class SessionTransport:
                 # One outstanding poll: if the worker never claimed this
                 # job, mark it expired so it is skipped instead of
                 # queueing behind the blocked poll as a stale duplicate.
-                job.abandoned = True
-                job.expire_if_unclaimed()
+                self._abandon_job(job)
+                self._stalled_poll = job.future
                 self.stalled_polls += 1
                 self._set_state("degraded")
                 return self._backoff_delay()
             except asyncio.CancelledError:
+                self._abandon_job(job)
                 raise
             except Exception:
                 # A settled failure belongs to this namespace alone: keep
@@ -567,6 +589,15 @@ class SessionTransport:
         """
         if self._phase is not _Phase.ACTIVE:
             raise AdapterSendError("Session transport is not ready")
+        if (
+            not self.config.is_allowed(peer)
+            or not isinstance(text, str)
+            or not text.strip()
+            or len(text.encode("utf-8")) > self.config.max_text_bytes
+        ):
+            raise AdapterPermanentError(
+                "Session requires an allowlisted peer and nonempty text within the configured byte budget"
+            )
         job = self._submit("send", (peer, text, self.config.send_timeout_seconds))
         future = job.future
         assert future is not None
@@ -684,6 +715,20 @@ class SessionTransport:
         the worker finished, and a later stop joins the settled worker.
         """
         validate_stop_timeout(timeout)
+        deadline = asyncio.get_running_loop().time() + timeout
+        try:
+            async with asyncio.timeout_at(deadline):
+                await self._stop_lock.acquire()
+        except TimeoutError:
+            raise RuntimeError(
+                "Session transport stop is still owned by another caller"
+            ) from None
+        try:
+            await self._stop_owned(deadline)
+        finally:
+            self._stop_lock.release()
+
+    async def _stop_owned(self, deadline: float) -> None:
         if self._phase is _Phase.NEW:
             self._transition(_Phase.STOPPING)
             self._transition(_Phase.STOPPED)
@@ -691,10 +736,9 @@ class SessionTransport:
         if self._phase is _Phase.STOPPED:
             return
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout
         self._transition(_Phase.STOPPING)
         self._retire.set()
-        self._set_state("stopping")
+        self.state = "stopping"
         poll_task = self._poll_task
         if poll_task is not None and not poll_task.done():
             poll_task.cancel()
