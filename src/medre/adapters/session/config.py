@@ -122,7 +122,7 @@ class SessionConfig:
     and serves exactly the allowlisted one-to-one peers and the configured
     Community rooms; no groups exist on the transport. The mnemonic is a
     total-identity secret: it is supplied through the
-    ``MEDRE_ADAPTER__SESSION__MNEMONIC`` environment override, never
+    ``MEDRE_ADAPTER__<INSTANCE>__MNEMONIC`` environment override, never
     logged, and never stored in plain configuration. ``rooms`` lists
     Community invitation URLs, each carrying its room token and an
     explicit server public key; plain HTTP is accepted only for literal
@@ -167,7 +167,8 @@ class SessionConfig:
         if not self.mnemonic:
             raise RuntimeError(
                 "Session requires the account seed mnemonic; supply it through "
-                "the MEDRE_ADAPTER__SESSION__MNEMONIC environment override"
+                f"the MEDRE_ADAPTER__{normalize_adapter_id(self.adapter_id)}__MNEMONIC "
+                "environment override"
             )
 
     def validate(self) -> Self:
@@ -353,7 +354,7 @@ class SessionRuntimeConfig(GenericAdapterRuntimeConfig):
     """Runtime wrapper that keeps the account seed out of configuration.
 
     The seed reaches the adapter only through the
-    ``MEDRE_ADAPTER__SESSION__MNEMONIC`` environment override, which core
+    ``MEDRE_ADAPTER__<INSTANCE>__MNEMONIC`` environment override, which core
     applies after loading. A ``mnemonic`` key in a Session YAML block is a
     total-identity secret in plain configuration, so the boundary refuses
     it at load time instead of silently accepting the documented-as-off
@@ -366,8 +367,8 @@ class SessionRuntimeConfig(GenericAdapterRuntimeConfig):
         if isinstance(data, dict) and "mnemonic" in data:
             raise ConfigValidationError(
                 "the account seed must be supplied through the "
-                "MEDRE_ADAPTER__SESSION__MNEMONIC environment override, "
-                "never as a configuration key",
+                f"MEDRE_ADAPTER__{normalize_adapter_id(instance_name)}__MNEMONIC "
+                "environment override, never as a configuration key",
                 transport="session",
                 section_path=f"adapters.session.{instance_name}",
             )

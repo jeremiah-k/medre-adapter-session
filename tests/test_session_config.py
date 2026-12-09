@@ -257,6 +257,13 @@ class TestSecretHandling:
     def test_validate_credentials_passes_with_a_mnemonic(self):
         make_config().validate_credentials()
 
+    def test_validate_credentials_names_the_instance_override(self):
+        unit = make_config(adapter_id="session_bridge", mnemonic="")
+        with pytest.raises(
+            RuntimeError, match="MEDRE_ADAPTER__SESSION_BRIDGE__MNEMONIC"
+        ):
+            unit.validate_credentials()
+
 
 class TestSeedBoundary:
     """The seed reaches the adapter only through the environment override."""
@@ -265,7 +272,7 @@ class TestSeedBoundary:
         from medre.adapters.session.config import SessionRuntimeConfig
 
         with pytest.raises(
-            Exception, match="MEDRE_ADAPTER__SESSION__MNEMONIC"
+            Exception, match="MEDRE_ADAPTER__SESSION_BRIDGE__MNEMONIC"
         ) as exc_info:
             SessionRuntimeConfig.from_dict(
                 "session_bridge", {"peers": [PEER], "mnemonic": TEST_MNEMONIC}
@@ -330,7 +337,7 @@ class TestSeedBoundary:
                 "session": {"session_bridge": {"peers": [PEER], "mnemonic": "words"}}
             },
         }
-        with pytest.raises(Exception, match="MEDRE_ADAPTER__SESSION__MNEMONIC"):
+        with pytest.raises(Exception, match="MEDRE_ADAPTER__SESSION_BRIDGE__MNEMONIC"):
             parse_runtime_config(data, paths)
         # The same deployment loads cleanly once the key is gone; the seed
         # then arrives only through the environment override machinery.
