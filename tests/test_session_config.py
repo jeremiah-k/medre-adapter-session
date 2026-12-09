@@ -133,6 +133,25 @@ class TestConfigShape:
             with pytest.raises(ValueError, match="host"):
                 make_config(proxy=bad).validate()
 
+    def test_proxy_rejects_an_unusable_port(self):
+        for bad in (
+            "socks5://proxyhost:70000",
+            "http://proxyhost:notaport",
+            "socks5h://proxyhost:-1",
+        ):
+            with pytest.raises(ValueError, match="unusable port") as exc_info:
+                make_config(proxy=bad).validate()
+            # The URL itself may carry credentials and never enters the error.
+            assert "proxyhost" not in str(exc_info.value)
+
+    def test_proxy_accepts_an_explicit_valid_port(self):
+        assert make_config(proxy="socks5://proxyhost:1080").validate().proxy == (
+            "socks5://proxyhost:1080"
+        )
+        assert make_config(proxy="http://proxyhost").validate().proxy == (
+            "http://proxyhost"
+        )
+
     def test_from_dict_builds_a_validated_config(self):
         config = SessionConfig.from_dict(
             {

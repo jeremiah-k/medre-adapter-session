@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Self, cast
 from urllib.parse import urlsplit
 
+from medre.adapters.session.protocols import is_finite_number
 from medre.config.env import normalize_adapter_id
 from medre.config.errors import ConfigValidationError
 from medre.config.model import GenericAdapterRuntimeConfig
@@ -14,6 +15,8 @@ from medre.core.rendering.attribution import (
     TRUNCATABLE_RELAY_LABELS,
     validate_relay_prefix,
 )
+
+from medre.adapters.session.protocols import is_finite_number
 
 SAMPLE_PEER = "05" + "00" * 32
 
@@ -79,6 +82,19 @@ def destination_validator(destination: Any) -> None:
         raise ValueError(
             "Session destinations need a destination_hash holding a valid Session ID"
         ) from None
+
+
+def _validated_proxy_port(url: str) -> int | None:
+    """The URL's explicit port, or ``None`` when it omits one.
+
+    ``urlsplit`` raises ``ValueError`` for a non-numeric or out-of-range
+    port, which is the load-time validation the adapter wants. The error
+    never carries the URL because it may carry credentials.
+    """
+    try:
+        return urlsplit(url).port
+    except ValueError as exc:
+        raise ValueError("the proxy URL carries an unusable port") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +182,12 @@ class SessionConfig:
             )
         if self.proxy and PROXY_PATTERN.fullmatch(self.proxy) is None:
             raise ValueError("proxy must be a socks5://, socks5h:// or http:// URL")
+        if self.proxy:
+            # The read raises for a non-numeric or out-of-range port at
+            # load time; ``None`` means the URL omits a port, which stays
+            # valid. The URL never enters the error because it may carry
+            # credentials.
+            _validated_proxy_port(self.proxy)
         namespaces = self.namespaces
         if not isinstance(namespaces, tuple) or not namespaces:
             raise ValueError("namespaces must contain at least one integer")
