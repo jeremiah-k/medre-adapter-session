@@ -123,6 +123,12 @@ class TestConfigShape:
             with pytest.raises(ValueError):
                 make_config(proxy=bad).validate()
 
+    def test_proxy_requires_a_host(self):
+        # A supported scheme without a host names no proxy at all.
+        for bad in ("http:///proxy", "socks5://", "http://"):
+            with pytest.raises(ValueError, match="host"):
+                make_config(proxy=bad).validate()
+
     def test_from_dict_builds_a_validated_config(self):
         config = SessionConfig.from_dict(
             {
