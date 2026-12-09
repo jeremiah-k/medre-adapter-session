@@ -70,7 +70,10 @@ when the drain observes it.
 
 The account seed (13-word mnemonic) is a total-identity secret with no
 rotation. It reaches the adapter only through MEDRE's environment override
-convention, as `MEDRE_ADAPTER__SESSION__MNEMONIC`; it is never stored in
+convention, `MEDRE_ADAPTER__<INSTANCE>__MNEMONIC`, where `<INSTANCE>` is
+the adapter's instance token: `MEDRE_ADAPTER__SESSION__MNEMONIC` for an
+instance named `session`, `MEDRE_ADAPTER__SESSION_BRIDGE__MNEMONIC` for
+one named `session_bridge`. The seed is never stored in
 plain configuration, never logged, never echoed in diagnostics or SDK
 error text, and the adapter never generates or provisions an identity.
 Create the bridge identity in the official Session app, never reuse a
