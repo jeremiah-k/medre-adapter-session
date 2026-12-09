@@ -159,13 +159,13 @@ class SessionConfig:
             raise ValueError("mnemonic must be a string")
         if not isinstance(self.proxy, str):
             raise ValueError("proxy must be a string")
-        if self.proxy and PROXY_PATTERN.fullmatch(self.proxy) is None:
-            raise ValueError("proxy must be a socks5://, socks5h:// or http:// URL")
         if self.proxy and not urlsplit(self.proxy).hostname:
             raise ValueError(
                 "proxy must be a socks5://, socks5h:// or http:// URL with a "
                 "proxy host"
             )
+        if self.proxy and PROXY_PATTERN.fullmatch(self.proxy) is None:
+            raise ValueError("proxy must be a socks5://, socks5h:// or http:// URL")
         namespaces = self.namespaces
         if not isinstance(namespaces, tuple) or not namespaces:
             raise ValueError("namespaces must contain at least one integer")
