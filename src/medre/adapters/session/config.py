@@ -7,7 +7,6 @@ from dataclasses import dataclass, field
 from typing import Any, Self, cast
 from urllib.parse import urlsplit
 
-from medre.adapters.session.protocols import is_finite_number
 from medre.config.env import normalize_adapter_id
 from medre.config.errors import ConfigValidationError
 from medre.config.model import GenericAdapterRuntimeConfig
