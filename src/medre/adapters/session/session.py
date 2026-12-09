@@ -468,10 +468,13 @@ class SessionTransport:
             except asyncio.CancelledError:
                 raise
             except Exception:
+                # A settled failure belongs to this namespace alone: keep
+                # its checkpoint untouched and continue with the later
+                # namespaces so one failing namespace cannot starve them.
                 self.poll_failures += 1
                 self._set_state("degraded")
                 failure = True
-                break
+                continue
             if batch is None:
                 return 0.0
             try:
@@ -481,10 +484,13 @@ class SessionTransport:
             except Exception:
                 # An admission failure leaves the durable cursor untouched;
                 # the swarm re-delivers the batch and hash dedup absorbs
-                # the messages that were already admitted.
+                # the messages that were already admitted. Later namespaces
+                # keep polling this cycle; a worker call that is still
+                # blocked is handled by the stall path above instead.
                 self.ingress_failures += 1
                 self._set_state("degraded")
-                return self._backoff_delay()
+                failure = True
+                continue
         if failure:
             return self._backoff_delay()
         self._backoff = self.config.poll_interval_seconds

@@ -182,6 +182,79 @@ class TestLifecycle:
 
 
 class TestBoundedPolling:
+    async def test_settled_retrieval_failure_does_not_starve_later_namespaces(
+        self, client, batches
+    ):
+        # A persistent retrieval error in one namespace keeps the cycle
+        # degraded but must not prevent the later namespaces from polling.
+        from medre.adapters.session.protocols import SessionClientPermanentError
+
+        client.script_poll(0, error=SessionClientPermanentError("namespace 0 refused"))
+        client.script_poll(2, (message("ns2-1"),), last_hash="ns2-1")
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0, 2),
+            poll_timeout_seconds=2.0,
+            connect_timeout_seconds=2.0,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        await wait_until(lambda: batches.hashes() == ["ns2-1"], timeout=5.0)
+        assert client.poll_calls[0][0] == 0
+        assert client.poll_calls[1][0] == 2
+        counts = transport.diagnostics()
+        assert counts["poll_failures"] >= 1
+        assert counts["health"] == "degraded"
+        await stop_cleanly(transport)
+
+    async def test_settled_admission_failure_does_not_starve_later_namespaces(
+        self, client
+    ):
+        # A settled admission failure belongs to its namespace alone: the
+        # failed namespace keeps its checkpoint and the cycle degrades,
+        # while the later namespaces' batches still bridge for admission.
+        class PickyBatches:
+            def __init__(self):
+                self.items: list[tuple[int, PollBatch]] = []
+                self.failures = 0
+
+            async def __call__(self, namespace: int, batch: PollBatch) -> None:
+                if namespace == 0:
+                    self.failures += 1
+                    raise RuntimeError("admission failed for namespace 0")
+                self.items.append((namespace, batch))
+
+        sink = PickyBatches()
+        client.script_poll(0, (message("ns0-1"),), last_hash="ns0-1")
+        client.script_poll(2, (message("ns2-1"),), last_hash="ns2-1")
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0, 2),
+            poll_timeout_seconds=2.0,
+            connect_timeout_seconds=2.0,
+        )
+        transport = SessionTransport(
+            config,
+            sink,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        await wait_until(lambda: len(sink.items) >= 1, timeout=5.0)
+        assert sink.failures >= 1
+        assert sink.items[0][0] == 2
+        counts = transport.diagnostics()
+        assert counts["ingress_failures"] >= 1
+        assert counts["health"] == "degraded"
+        await stop_cleanly(transport)
+
     async def test_poll_cycle_polls_every_namespace_with_the_owned_cursor(
         self, client, batches
     ):
