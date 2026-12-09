@@ -591,6 +591,11 @@ class SessionTransport:
                 raise AdapterPermanentError(
                     "Session rejected the send permanently"
                 ) from None
+            if isinstance(outcome, _SendNotSubmitted):
+                # The stop retired the queued submission before the worker
+                # reached it: nothing was sent, so this attempt is not a
+                # send and the outcome stays retryable.
+                raise AdapterSendError(NOT_SUBMITTED_SEND_WORDING) from None
             if isinstance(outcome, SessionClientError):
                 self.sends += 1
                 raise AdapterSendError("Session send failed") from None
@@ -617,6 +622,10 @@ class SessionTransport:
                 raise AdapterSendError(
                     AMBIGUOUS_SEND_WORDING, transient=False
                 ) from None
+            if isinstance(outcome, _SendNotSubmitted):
+                # The worker retired the queued submission before reaching
+                # it: nothing was sent, so this attempt is not a send.
+                raise
             self.sends += 1
             raise
         except SessionClientAmbiguousSend:

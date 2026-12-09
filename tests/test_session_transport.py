@@ -606,6 +606,79 @@ class TestSends:
         assert counts["ambiguous_sends"] == 0
         await stop_cleanly(transport)
 
+    async def test_send_not_submitted_settling_during_the_drain_is_not_a_send(
+        self, client, batches
+    ):
+        # A stop retiring the queued submission while its wait is already
+        # draining is the dedicated not-submitted outcome: retryable, and
+        # never counted as a send, because the client never received it.
+        client.script_poll(0, delay=0.8, last_hash=None)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=2.0,
+            connect_timeout_seconds=2.0,
+            send_timeout_seconds=0.2,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+            send_drain_seconds=2.0,
+        )
+        await transport.start()
+        sender = asyncio.create_task(transport.send(PEER, "timed out then retired"))
+        await asyncio.sleep(0.05)
+        assert client.send_calls == []
+        stopper = asyncio.create_task(transport.stop(timeout=5.0))
+        with pytest.raises(AdapterSendError, match="not submitted") as exc_info:
+            await sender
+        assert exc_info.value.transient
+        assert "ambiguous" not in str(exc_info.value)
+        counts = transport.diagnostics()
+        assert counts["sends"] == 0
+        assert counts["ambiguous_sends"] == 0
+        assert client.send_calls == []
+        await stopper
+
+    async def test_cancelled_send_settling_as_not_submitted_counts_no_send(
+        self, client, batches
+    ):
+        # A cancelled wait whose drain observes the worker retiring the
+        # queued submission propagates the cancellation without counting a
+        # send: nothing ever reached the client.
+        client.script_poll(0, delay=0.8, last_hash=None)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=2.0,
+            connect_timeout_seconds=2.0,
+            send_timeout_seconds=5.0,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+            send_drain_seconds=2.0,
+        )
+        await transport.start()
+        sender = asyncio.create_task(transport.send(PEER, "cancelled while queued"))
+        await asyncio.sleep(0.05)
+        assert client.send_calls == []
+        sender.cancel()
+        stopper = asyncio.create_task(transport.stop(timeout=5.0))
+        with pytest.raises(asyncio.CancelledError):
+            await sender
+        counts = transport.diagnostics()
+        assert counts["sends"] == 0
+        assert counts["ambiguous_sends"] == 0
+        assert client.send_calls == []
+        await stopper
+
     async def test_expired_queued_send_never_starts(self, client, batches):
         # A queued send whose wait and drain both expire is marked expired
         # unless the worker already claimed it; the worker then skips it
