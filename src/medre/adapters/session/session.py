@@ -60,6 +60,14 @@ AMBIGUOUS_SEND_WORDING = (
     "and the attempt is not retried"
 )
 
+#: Raised when the transport stopped before the worker reached a queued
+#: submission: nothing was sent, so the outcome is retryable, not
+#: ambiguous.
+NOT_SUBMITTED_SEND_WORDING = (
+    "Session send was not submitted: the transport stopped before the "
+    "worker reached the queued submission"
+)
+
 _QUEUE_POLL_SECONDS = 0.05
 _SLEEP_SLICE_SECONDS = 0.1
 
@@ -87,6 +95,10 @@ _PHASE_TRANSITIONS: dict[_Phase, frozenset[_Phase]] = {
 
 class _WorkerRetired(BaseException):
     """Internal: the job was dropped because a stop retired the worker."""
+
+
+class _SendNotSubmitted(SessionClientError):
+    """Internal: a send job retired before it reached the client."""
 
 
 class _Job:
@@ -310,7 +322,15 @@ class SessionTransport:
                 return
             if error is not None:
                 if isinstance(error, _WorkerRetired):
-                    future.set_result(None)
+                    if job.kind == "send":
+                        # The worker never ran the submission, so a send
+                        # resolves as not-submitted instead of a None
+                        # receipt; polls just end their cycle quietly.
+                        future.set_exception(
+                            _SendNotSubmitted(NOT_SUBMITTED_SEND_WORDING)
+                        )
+                    else:
+                        future.set_result(None)
                 else:
                     future.set_exception(error)
             else:
@@ -468,6 +488,8 @@ class SessionTransport:
         except SessionClientAmbiguousSend:
             self.ambiguous_sends += 1
             raise AdapterSendError(AMBIGUOUS_SEND_WORDING, transient=False) from None
+        except _SendNotSubmitted:
+            raise AdapterSendError(NOT_SUBMITTED_SEND_WORDING) from None
         except SessionClientPermanentError:
             # A refusal no retry can correct must surface as permanent: a
             # transient mapping here would retry a delivery that can never

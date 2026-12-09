@@ -429,3 +429,37 @@ class TestStopOwnership:
         transport = make_transport(client=client, batches=batches)
         await transport.stop(timeout=1.0)
         assert client.opens == 0
+
+    async def test_stop_drops_a_queued_send_as_not_submitted(self, client, batches):
+        # A send queued behind a poll when stop retires the worker never
+        # reaches the client: it must surface as a not-submitted outcome,
+        # never as a None receipt masquerading as a completed send.
+        client.script_poll(0, delay=0.8, last_hash=None)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=2.0,
+            connect_timeout_seconds=2.0,
+            send_timeout_seconds=5.0,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        sender = asyncio.create_task(transport.send(PEER, "queued behind the poll"))
+        await asyncio.sleep(0.05)
+        assert client.send_calls == []
+        stopper = asyncio.create_task(transport.stop(timeout=5.0))
+        with pytest.raises(AdapterSendError, match="not submitted") as exc_info:
+            await sender
+        # Acceptance is known (nothing reached the transport), so the
+        # outcome is retryable rather than ambiguous.
+        assert exc_info.value.transient
+        assert transport.diagnostics()["ambiguous_sends"] == 0
+        assert client.send_calls == []
+        await stopper
+        await stop_cleanly(transport)
