@@ -544,7 +544,9 @@ class SessionTransport:
                 return outcome
             if isinstance(outcome, SessionClientAmbiguousSend):
                 self.ambiguous_sends += 1
-                raise AdapterSendError(AMBIGUOUS_SEND_WORDING, transient=False) from None
+                raise AdapterSendError(
+                    AMBIGUOUS_SEND_WORDING, transient=False
+                ) from None
             if isinstance(outcome, SessionClientPermanentError):
                 self.sends += 1
                 raise AdapterPermanentError(

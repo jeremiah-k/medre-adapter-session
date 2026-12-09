@@ -198,9 +198,7 @@ class TestOfflineSwarmContract:
         retrieves = [params for name, params, _ in swarm.requests if name == "retrieve"]
         assert retrieves[-1]["lastHash"] == batch.last_hash
 
-    async def test_poll_stops_at_the_first_unresolved_record(
-        self, swarm, bridge, peer
-    ):
+    async def test_poll_stops_at_the_first_unresolved_record(self, swarm, bridge, peer):
         """A record the SDK cannot parse bounds the settled prefix.
 
         A window headed by an unparseable record settles nothing: the
@@ -220,9 +218,7 @@ class TestOfflineSwarmContract:
         assert again.unresolved_count == 1
         assert again.last_hash is None
 
-    async def test_poll_settles_the_prefix_before_a_tail_gap(
-        self, swarm, bridge, peer
-    ):
+    async def test_poll_settles_the_prefix_before_a_tail_gap(self, swarm, bridge, peer):
         """Parsed records before a gap still settle up to their own hash."""
         peer.send(bridge.own_session_id(), "good one", 30.0)
         peer.send(bridge.own_session_id(), "good two", 30.0)

@@ -172,9 +172,7 @@ class TestLifecycle:
         starter = asyncio.create_task(transport.start())
         await wait_until(lambda: entered.is_set(), timeout=5.0)
         stopper = asyncio.create_task(transport.stop(timeout=2.0))
-        await wait_until(
-            lambda: transport._phase.name == "STOPPING", timeout=5.0
-        )
+        await wait_until(lambda: transport._phase.name == "STOPPING", timeout=5.0)
         gate.set()
         with pytest.raises(RuntimeError, match="interrupted by stop"):
             await starter
@@ -472,7 +470,6 @@ class TestSends:
         assert counts["ambiguous_sends"] == 0
         await stop_cleanly(transport)
 
-
     async def test_expired_queued_send_never_starts(self, client, batches):
         # A queued send whose wait and drain both expire is marked expired
         # unless the worker already claimed it; the worker then skips it
@@ -503,9 +500,7 @@ class TestSends:
         assert transport.diagnostics()["ambiguous_sends"] == 0
         # Let the poll unblock and the worker drain the queue: the expired
         # send is skipped, never dispatched.
-        await wait_until(
-            lambda: transport.diagnostics()["polls"] >= 4, timeout=5.0
-        )
+        await wait_until(lambda: transport.diagnostics()["polls"] >= 4, timeout=5.0)
         assert client.send_calls == []
         await stop_cleanly(transport)
 
@@ -553,6 +548,7 @@ class TestSends:
         blocked_return = dispatch_times[0] + 0.6
         assert dispatch_times[1] - blocked_return > 0.02
         await stop_cleanly(transport)
+
     async def test_stop_during_an_in_flight_send_retains_the_worker(
         self, client, batches
     ):
@@ -661,7 +657,7 @@ class TestSends:
         loop = asyncio.get_running_loop()
         original_handler = loop.get_exception_handler()
         unhandled: list[dict] = []
-        loop.set_exception_handler(lambda l, ctx: unhandled.append(ctx))
+        loop.set_exception_handler(lambda loop_, ctx: unhandled.append(ctx))
         await transport.start()
         await wait_until(
             lambda: transport.diagnostics()["stalled_polls"] >= 1, timeout=5.0

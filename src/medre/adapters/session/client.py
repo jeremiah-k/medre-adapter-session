@@ -132,7 +132,9 @@ class RealSessionClient(SessionClient):
                     "the Session swarm did not answer the retrieval"
                 ) from None
             try:
-                signature = get_snode_signature_params(session.keys, "retrieve", namespace)
+                signature = get_snode_signature_params(
+                    session.keys, "retrieve", namespace
+                )
             except Exception:
                 raise SessionClientError(
                     "the Session swarm did not answer the retrieval"
@@ -246,10 +248,7 @@ class RealSessionClient(SessionClient):
             raise _UnresolvedRecord("no envelope data")
         try:
             parsed = request_cls.FromString(binascii.a2b_base64(data_b64))
-            if (
-                parsed.type != request_cls.Type.REQUEST
-                or not parsed.request.body
-            ):
+            if parsed.type != request_cls.Type.REQUEST or not parsed.request.body:
                 raise _UnresolvedRecord("not a message request")
             envelope = envelope_cls.FromString(parsed.request.body)
             if not envelope.content:
