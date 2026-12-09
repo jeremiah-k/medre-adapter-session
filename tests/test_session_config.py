@@ -281,6 +281,9 @@ class TestSeedBoundary:
         assert wrapper.adapter_id == "session_bridge"
         assert wrapper.enabled is True
         assert wrapper.adapter_kind == "real"
+        # The declared wrapper type is what loads: core consumers type the
+        # value as the generic wrapper, and this subclass satisfies them.
+        assert type(wrapper) is SessionRuntimeConfig
         assert isinstance(wrapper.config, SessionConfig)
         assert wrapper.config.peers == (PEER,)
         assert wrapper.config.mnemonic == ""

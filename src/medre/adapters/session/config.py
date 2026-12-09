@@ -373,7 +373,7 @@ class SessionRuntimeConfig(GenericAdapterRuntimeConfig):
             )
         return cast(
             Self,
-            GenericAdapterRuntimeConfig.from_transport_dict(
+            cls.from_transport_dict(
                 instance_name,
                 data,
                 transport="session",
