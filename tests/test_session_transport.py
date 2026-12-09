@@ -397,7 +397,86 @@ class TestSends:
         await stop_cleanly(transport)
 
 
-class TestStopOwnership:
+    async def test_expired_queued_send_never_starts(self, client, batches):
+        # A queued send whose wait and drain both expire is marked expired
+        # unless the worker already claimed it; the worker then skips it
+        # instead of running a delivery whose caller already gave up.
+        client.script_poll(0, delay=1.0, last_hash=None)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=2.0,
+            connect_timeout_seconds=2.0,
+            send_timeout_seconds=0.2,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+            send_drain_seconds=0.1,
+        )
+        await transport.start()
+        sender = asyncio.create_task(transport.send(PEER, "queued then expired"))
+        await asyncio.sleep(0.05)
+        assert client.send_calls == []
+        with pytest.raises(AdapterSendError, match="not submitted") as exc_info:
+            await sender
+        assert exc_info.value.transient
+        assert transport.diagnostics()["ambiguous_sends"] == 0
+        # Let the poll unblock and the worker drain the queue: the expired
+        # send is skipped, never dispatched.
+        await wait_until(
+            lambda: transport.diagnostics()["polls"] >= 4, timeout=5.0
+        )
+        assert client.send_calls == []
+        await stop_cleanly(transport)
+
+    async def test_watchdog_leaves_one_outstanding_poll(self, client, batches):
+        # A blocked poll must not accumulate queued duplicates: each later
+        # cycle marks its queued poll expired, so after the block the
+        # worker skips straight to a fresh cycle's poll instead of running
+        # every stale queued one first.
+        client.script_poll(0, delay=0.6, last_hash=None)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=0.15,
+            connect_timeout_seconds=2.0,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+            watch_grace_seconds=0.1,
+        )
+        import time as _time
+
+        dispatch_times: list[float] = []
+        original_poll = client.poll
+
+        def timed_poll(namespace, cursor, timeout):
+            dispatch_times.append(_time.monotonic())
+            return original_poll(namespace, cursor, timeout)
+
+        client.poll = timed_poll  # type: ignore[method-assign]
+        await transport.start()
+        await wait_until(
+            lambda: transport.diagnostics()["stalled_polls"] >= 2, timeout=5.0
+        )
+        await wait_until(
+            lambda: transport.diagnostics()["health"] == "healthy", timeout=5.0
+        )
+        assert len(dispatch_times) >= 2
+        # The first dispatch is the blocked poll; the next one must come
+        # from a fresh cycle after the block, not from a stale queued poll
+        # dispatched the moment the worker recovered.
+        blocked_return = dispatch_times[0] + 0.6
+        assert dispatch_times[1] - blocked_return > 0.02
+        await stop_cleanly(transport)
     async def test_stop_during_an_in_flight_send_retains_the_worker(
         self, client, batches
     ):

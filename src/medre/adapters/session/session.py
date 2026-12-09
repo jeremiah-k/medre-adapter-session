@@ -102,15 +102,39 @@ class _SendNotSubmitted(SessionClientError):
 
 
 class _Job:
-    """One unit of serialized SDK work for the worker thread."""
+    """One unit of serialized SDK work for the worker thread.
 
-    __slots__ = ("kind", "args", "future", "submitted_at")
+    Claim and expiry are mutually exclusive: the worker claims a job when
+    it dequeues it, and a caller that gave up on its wait expires it only
+    if the worker has not claimed it yet. An expired job never starts, so
+    a submission or poll whose caller already gave up cannot run later.
+    """
+
+    __slots__ = ("kind", "args", "future", "submitted_at", "_lock", "claimed", "expired")
 
     def __init__(self, kind: str, args: tuple) -> None:
         self.kind = kind
         self.args = args
         self.future: asyncio.Future | None = None
         self.submitted_at = 0.0
+        self._lock = threading.Lock()
+        self.claimed = False
+        self.expired = False
+
+    def claim(self) -> bool:
+        with self._lock:
+            if self.expired:
+                return False
+            self.claimed = True
+            return True
+
+    def expire_if_unclaimed(self) -> bool:
+        """Expire the job unless the worker already claimed it."""
+        with self._lock:
+            if self.claimed:
+                return False
+            self.expired = True
+            return True
 
 
 class SessionTransport:
@@ -225,8 +249,9 @@ class SessionTransport:
         )
         self._thread.start()
         try:
+            open_job = self._submit("open", ())
             self.own_session_id = await asyncio.wait_for(
-                asyncio.shield(self._submit("open", ())),
+                asyncio.shield(open_job.future),
                 self.config.connect_timeout_seconds,
             )
         except asyncio.CancelledError:
@@ -268,6 +293,12 @@ class SessionTransport:
                     continue
                 if self._retire.is_set():
                     self._settle(job, None, _WorkerRetired())
+                    continue
+                if not job.claim():
+                    # An expired queued job never starts: its caller gave
+                    # up before the worker reached it, so its outcome has
+                    # no reader and nothing was sent or retrieved.
+                    self._settle(job, None, None)
                     continue
                 try:
                     if job.kind == "open":
@@ -342,7 +373,7 @@ class SessionTransport:
             # The loop closed during shutdown; nothing is awaiting results.
             pass
 
-    def _submit(self, kind: str, args: tuple) -> asyncio.Future:
+    def _submit(self, kind: str, args: tuple) -> _Job:
         loop = self._loop
         if loop is None or self._phase in (
             _Phase.STOPPING,
@@ -354,7 +385,7 @@ class SessionTransport:
         future = loop.create_future()
         job.future = future
         self._jobs.put(job)
-        return future
+        return job
 
     # --- polling ----------------------------------------------------------
 
@@ -378,17 +409,20 @@ class SessionTransport:
                 return 0.0
             cursor = self._cursor_provider(namespace)
             self.polls += 1
+            job = self._submit(
+                "poll",
+                (namespace, cursor, self.config.poll_timeout_seconds),
+            )
             try:
                 batch = await asyncio.wait_for(
-                    asyncio.shield(
-                        self._submit(
-                            "poll",
-                            (namespace, cursor, self.config.poll_timeout_seconds),
-                        )
-                    ),
+                    asyncio.shield(job.future),
                     self.config.poll_timeout_seconds + self._watch_grace,
                 )
             except TimeoutError:
+                # One outstanding poll: if the worker never claimed this
+                # job, mark it expired so it is skipped instead of
+                # queueing behind the blocked poll as a stale duplicate.
+                job.expire_if_unclaimed()
                 self.stalled_polls += 1
                 self._set_state("degraded")
                 return self._backoff_delay()
@@ -449,7 +483,9 @@ class SessionTransport:
         """
         if self._phase is not _Phase.ACTIVE:
             raise AdapterSendError("Session transport is not ready")
-        future = self._submit("send", (peer, text, self.config.send_timeout_seconds))
+        job = self._submit("send", (peer, text, self.config.send_timeout_seconds))
+        future = job.future
+        assert future is not None
         try:
             return await asyncio.wait_for(
                 asyncio.shield(future), self.config.send_timeout_seconds
@@ -471,6 +507,10 @@ class SessionTransport:
             if isinstance(outcome, SessionClientError):
                 self.sends += 1
                 raise AdapterSendError("Session send failed") from None
+            if job.expire_if_unclaimed():
+                # Expiry won: the queued submission never started, so
+                # nothing was sent and a retry is safe.
+                raise AdapterSendError(NOT_SUBMITTED_SEND_WORDING) from None
             self.ambiguous_sends += 1
             raise AdapterSendError(AMBIGUOUS_SEND_WORDING, transient=False) from None
         except asyncio.CancelledError:
@@ -478,6 +518,8 @@ class SessionTransport:
             if isinstance(outcome, SendReceipt):
                 self.sends += 1
                 raise SendCancelled(outcome) from None
+            if outcome is None and job.expire_if_unclaimed():
+                raise AdapterSendError(NOT_SUBMITTED_SEND_WORDING) from None
             if outcome is None or isinstance(outcome, SessionClientAmbiguousSend):
                 self.ambiguous_sends += 1
                 raise AdapterSendError(
