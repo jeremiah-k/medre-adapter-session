@@ -166,3 +166,18 @@ async def test_context_budget_narrows_the_configured_budget(
     ctx = render_context(max_text_bytes=40)
     result = await render(renderer, ctx, message(text="z" * 500))
     assert len(result.payload["text"].encode("utf-8")) <= 40
+
+
+async def test_body_fits_the_byte_budget_beyond_the_character_cap(
+    config, render_context
+):
+    # The byte budget is the only body bound: a body longer than any
+    # implicit character limit travels whole when it fits the budget.
+    from medre.adapters.session.config import SessionConfig
+
+    plain = SessionConfig(adapter_id=TARGET, peers=config.peers, relay_prefix="")
+    renderer = make_renderer(plain)
+    body = "w" * 600
+    result = await render(renderer, render_context(), message(text=body))
+    assert result.payload["text"] == body
+    assert result.metadata["truncated"] is False

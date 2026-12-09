@@ -160,7 +160,11 @@ class SessionRenderer:
             text = rendered_prefix + text
 
         original_length = len(text)
-        text, truncated_chars = truncate_text(text, max_text_chars=None)
+        # The byte budget is the only body bound: any character cap below
+        # the budget could only cut text the byte budget would have sent,
+        # because a string of N code points encodes to at least N UTF-8
+        # bytes. The character pass therefore shares the byte budget.
+        text, truncated_chars = truncate_text(text, max_text_chars=budget)
         text, truncated_bytes, _, _ = truncate_text_bytes(text, budget)
         was_truncated = bool(truncated_chars) or bool(truncated_bytes)
         if not text[len(rendered_prefix) :].strip() or not text.startswith(
