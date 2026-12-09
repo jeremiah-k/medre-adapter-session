@@ -440,6 +440,17 @@ class SessionTransport:
                 # Late but settled: the receipt is a fact, not a failure.
                 self.sends += 1
                 return outcome
+            if isinstance(outcome, SessionClientAmbiguousSend):
+                self.ambiguous_sends += 1
+                raise AdapterSendError(AMBIGUOUS_SEND_WORDING, transient=False) from None
+            if isinstance(outcome, SessionClientPermanentError):
+                self.sends += 1
+                raise AdapterPermanentError(
+                    "Session rejected the send permanently"
+                ) from None
+            if isinstance(outcome, SessionClientError):
+                self.sends += 1
+                raise AdapterSendError("Session send failed") from None
             self.ambiguous_sends += 1
             raise AdapterSendError(AMBIGUOUS_SEND_WORDING, transient=False) from None
         except asyncio.CancelledError:
@@ -473,8 +484,9 @@ class SessionTransport:
         """Briefly await a shielded job.
 
         Returns the receipt when the job settled with one, ``None`` while
-        the outcome is still pending, the typed exception when the SDK
-        reports unknown acceptance, or a sentinel for a settled failure.
+        the outcome is still pending, or the settled exception otherwise
+        (:class:`SessionClientAmbiguousSend` for an unknown acceptance, the
+        typed client error for a settled failure).
         """
         try:
             return await asyncio.wait_for(asyncio.shield(future), self._send_drain)
@@ -482,8 +494,8 @@ class SessionTransport:
             return None
         except SessionClientAmbiguousSend as exc:
             return exc
-        except Exception:
-            return "failed"
+        except Exception as exc:
+            return exc
 
     # --- stop -----------------------------------------------------------------
 

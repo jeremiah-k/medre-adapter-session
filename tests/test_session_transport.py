@@ -332,6 +332,70 @@ class TestSends:
         # retained with the worker, never reported as cancelled.
         assert client.send_calls == [(PEER, "slow text", 0.15)]
 
+    async def test_send_failure_settling_during_the_drain_is_not_ambiguous(
+        self, client, batches
+    ):
+        # A refusal the SDK settled during the drain is a known failure,
+        # not an unknown acceptance: it maps exactly like a failure that
+        # arrived before the deadline.
+        from medre.adapters.session.protocols import SessionClientError
+
+        client.script_send(
+            error=SessionClientError("swarm refused the store"), delay=0.4
+        )
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(),
+            send_timeout_seconds=0.15,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+            send_drain_seconds=2.0,
+        )
+        await transport.start()
+        with pytest.raises(AdapterSendError, match="Session send failed") as exc_info:
+            await transport.send(PEER, "refused text")
+        assert "ambiguous" not in str(exc_info.value)
+        assert exc_info.value.transient
+        counts = transport.diagnostics()
+        assert counts["sends"] == 1
+        assert counts["ambiguous_sends"] == 0
+        await stop_cleanly(transport)
+
+    async def test_send_permanent_failure_settling_during_the_drain_is_permanent(
+        self, client, batches
+    ):
+        from medre.core.contracts.adapter import AdapterPermanentError
+        from medre.adapters.session.protocols import SessionClientPermanentError
+
+        client.script_send(
+            error=SessionClientPermanentError("refused permanently"), delay=0.4
+        )
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(),
+            send_timeout_seconds=0.15,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+            send_drain_seconds=2.0,
+        )
+        await transport.start()
+        with pytest.raises(AdapterPermanentError):
+            await transport.send(PEER, "permanent text")
+        counts = transport.diagnostics()
+        assert counts["sends"] == 1
+        assert counts["ambiguous_sends"] == 0
+        await stop_cleanly(transport)
+
 
 class TestStopOwnership:
     async def test_stop_during_an_in_flight_send_retains_the_worker(

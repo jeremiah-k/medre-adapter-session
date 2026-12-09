@@ -99,10 +99,12 @@ class FakeSessionClient:
         if not self._send_scripts:
             raise SessionClientError("no scripted send outcome")
         receipt, delay, error = self._send_scripts.pop(0)
-        if error is not None:
-            raise error
+        # The scripted pause models the blocking call's duration, so a
+        # scripted failure settles after it just like a real refusal.
         if delay:
             time.sleep(delay)
+        if error is not None:
+            raise error
         if receipt is None:
             raise SessionClientPermanentError("scripted send refusal")
         return receipt
