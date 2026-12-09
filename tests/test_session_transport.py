@@ -758,6 +758,44 @@ class TestSends:
         assert dispatch_times[1] - blocked_return > 0.02
         await stop_cleanly(transport)
 
+    async def test_second_cancellation_during_the_drain_propagates(
+        self, client, batches
+    ):
+        # A fresh cancellation delivered while a cancelled send is inside
+        # its bounded drain propagates as cancellation instead of
+        # surfacing as an ambiguous send error; the outcome stays unknown
+        # and never retryable, and the queued submission is still expired
+        # when the worker has not claimed it.
+        client.script_send(receipt("late-1"), delay=1.0)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(),
+            send_timeout_seconds=5.0,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+            send_drain_seconds=5.0,
+        )
+        await transport.start()
+        waiter = asyncio.create_task(transport.send(PEER, "twice cancelled"))
+        await asyncio.sleep(0.05)
+        waiter.cancel()
+        await asyncio.sleep(0.05)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        counts = transport.diagnostics()
+        assert counts["ambiguous_sends"] == 0
+        assert counts["sends"] == 0
+        await stop_cleanly(transport)
+        # The submission finished on the worker with no reader left.
+        assert client.send_calls == [(PEER, "twice cancelled", 5.0)]
+        await wait_until(lambda: client.closes == 1, timeout=5.0)
+
     async def test_stop_during_an_in_flight_send_retains_the_worker(
         self, client, batches
     ):

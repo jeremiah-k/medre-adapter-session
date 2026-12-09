@@ -576,7 +576,16 @@ class SessionTransport:
             self.sends += 1
             return receipt_
         except TimeoutError:
-            outcome = await self._drain(future)
+            try:
+                outcome = await self._drain(future)
+            except asyncio.CancelledError:
+                # A cancellation delivered inside the bounded drain
+                # propagates instead of surfacing as a send outcome; the
+                # wait already ended without knowledge, so the outcome is
+                # never classified as a retryable failure.
+                job.abandoned = True
+                job.expire_if_unclaimed()
+                raise
             if isinstance(outcome, SendReceipt):
                 # Late but settled: the receipt is a fact, not a failure.
                 self.sends += 1
@@ -609,7 +618,15 @@ class SessionTransport:
             self.ambiguous_sends += 1
             raise AdapterSendError(AMBIGUOUS_SEND_WORDING, transient=False) from None
         except asyncio.CancelledError:
-            outcome = await self._drain(future)
+            try:
+                outcome = await self._drain(future)
+            except asyncio.CancelledError:
+                # A second cancellation delivered inside the bounded drain
+                # propagates as cancellation: the submission's outcome
+                # stays unknown, never a retryable failure.
+                job.abandoned = True
+                job.expire_if_unclaimed()
+                raise
             if isinstance(outcome, SendReceipt):
                 self.sends += 1
                 raise SendCancelled(outcome) from None
@@ -651,11 +668,12 @@ class SessionTransport:
         Returns the receipt when the job settled with one, ``None`` while
         the outcome is still pending, or the settled exception otherwise
         (:class:`SessionClientAmbiguousSend` for an unknown acceptance, the
-        typed client error for a settled failure).
+        typed client error for a settled failure). A cancellation
+        delivered while draining propagates to the caller.
         """
         try:
             return await asyncio.wait_for(asyncio.shield(future), self._send_drain)
-        except (TimeoutError, asyncio.CancelledError):
+        except TimeoutError:
             return None
         except SessionClientAmbiguousSend as exc:
             return exc
