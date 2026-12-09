@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Self, cast
 from urllib.parse import urlsplit
 
+from medre.config.env import normalize_adapter_id
 from medre.config.errors import ConfigValidationError
 from medre.config.model import GenericAdapterRuntimeConfig
 from medre.core.rendering.attribution import (
@@ -191,7 +191,7 @@ class SessionConfig:
             if (
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
-                or not math.isfinite(value)
+                or not is_finite_number(value)
                 or value <= 0
             ):
                 raise ValueError(f"{name} must be a positive finite number")

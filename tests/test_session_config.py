@@ -96,6 +96,10 @@ class TestConfigShape:
                 make_config(**{name: 0}).validate()
             with pytest.raises(ValueError):
                 make_config(**{name: -1.0}).validate()
+            # An integer too large for a float bounds no wait: it is
+            # rejected as the field's own ValueError, not an overflow.
+            with pytest.raises(ValueError):
+                make_config(**{name: 10**400}).validate()
         with pytest.raises(ValueError):
             make_config(
                 poll_max_delay_seconds=1.0, poll_interval_seconds=2.0
