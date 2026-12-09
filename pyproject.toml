@@ -7,6 +7,7 @@ requires-python = ">=3.11,<3.16"
 license = "MIT"
 dependencies = [
   "medre>=0.3.2",
+  "protobuf>=7.35,<8",
   "PyNaCl>=1.5,<2",
   "requests>=2.32.4,<3",
   "session-python==1.0.5",
