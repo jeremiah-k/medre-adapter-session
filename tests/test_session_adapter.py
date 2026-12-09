@@ -19,7 +19,10 @@ from medre.core.contracts.adapter import (
     AdapterPermanentError,
     AdapterSendError,
 )
-from medre.core.contracts.delivery import DeferredHandoffCompleted
+from medre.core.contracts.delivery import (
+    DeferredHandoffCompleted,
+    DeferredHandoffFailed,
+)
 from medre.core.events.delivery import DeliveryAttemptProvenance
 from medre.core.ingress import AdmissionResult
 from medre.core.rendering.renderer import RenderingResult
@@ -530,6 +533,25 @@ class TestDelivery:
         feedback = harness.seams.feedback[0]
         assert isinstance(feedback, DeferredHandoffCompleted)
         assert feedback.handoff.native_message_id == "late-out-1"
+        assert feedback.attempt_provenance == PROVENANCE
+        await harness.stop()
+
+    async def test_cancellation_checkpoints_uncertain_acceptance(
+        self, harness, monkeypatch
+    ):
+        from medre.adapters.session.protocols import SendCancelled
+
+        await harness.start()
+
+        async def interrupted_send(peer, text):
+            raise SendCancelled()
+
+        monkeypatch.setattr(harness.adapter._transport, "send", interrupted_send)
+        with pytest.raises(asyncio.CancelledError):
+            await harness.adapter.deliver(rendering(provenance=PROVENANCE))
+        (feedback,) = harness.seams.feedback
+        assert isinstance(feedback, DeferredHandoffFailed)
+        assert feedback.outcome == "permanent_failed"
         assert feedback.attempt_provenance == PROVENANCE
         await harness.stop()
 

@@ -17,6 +17,7 @@ on a later cycle and hash-based event identities keep admission idempotent.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -31,6 +32,7 @@ from medre.core.contracts import (
     AdapterRole,
     AdapterSendError,
     DeferredHandoffCompleted,
+    DeferredHandoffFailed,
     DuplicateEventError,
 )
 from medre.core.contracts.adapter import AdapterCapabilities
@@ -301,21 +303,29 @@ class SessionAdapter(AdapterContract):
         try:
             receipt = await transport.send(peer, text)
         except SendCancelled as exc:
-            # Match the established adapters' exact-attempt checkpoint seam.
-            # Cancellation must still propagate, but a settled submission is
-            # never represented as unsent.
+            # Core can settle an in-progress delivery using exact-attempt
+            # feedback. Persist acceptance or uncertainty before unwinding.
+            provenance = result.attempt_provenance
             if (
                 ctx is not None
-                and ctx.report_delivery_feedback is not None
-                and result.attempt_provenance is not None
+                and ctx.report_delivery_feedback
+                and provenance is not None
             ):
-                try:
-                    acknowledged = await ctx.report_delivery_feedback(
-                        DeferredHandoffCompleted(
-                            attempt_provenance=result.attempt_provenance,
-                            handoff=self._handoff(peer, exc.receipt),
-                        )
+                feedback = (
+                    DeferredHandoffCompleted(
+                        attempt_provenance=provenance,
+                        handoff=self._handoff(peer, exc.receipt),
                     )
+                    if exc.receipt is not None
+                    else DeferredHandoffFailed(
+                        attempt_provenance=provenance,
+                        outcome="permanent_failed",
+                        error="Session send acceptance is unknown after cancellation; inspect before replay",
+                    )
+                )
+                try:
+                    async with asyncio.timeout(1.0):
+                        acknowledged = await ctx.report_delivery_feedback(feedback)
                     if acknowledged != "committed":
                         ctx.logger.warning(
                             "Session cancelled-send checkpoint was not confirmed"

@@ -786,10 +786,11 @@ class TestSends:
         waiter.cancel()
         await asyncio.sleep(0.05)
         waiter.cancel()
-        with pytest.raises(asyncio.CancelledError):
+        with pytest.raises(SendCancelled) as exc_info:
             await waiter
+        assert exc_info.value.receipt is None
         counts = transport.diagnostics()
-        assert counts["ambiguous_sends"] == 0
+        assert counts["ambiguous_sends"] == 1
         assert counts["sends"] == 0
         await stop_cleanly(transport)
         # The submission finished on the worker with no reader left.

@@ -110,15 +110,10 @@ class SessionClientPermanentError(SessionClientError):
 
 
 class SendCancelled(asyncio.CancelledError):
-    """Cancellation of the delivery wait after the submission reached the worker.
+    """Cancelled wait for a claimed send, carrying any known receipt."""
 
-    A blocking SDK request cannot be cancelled once it is in flight, so
-    this exception carries the settled receipt: the send happened, and the
-    caller's cancellation must not represent it as unsent.
-    """
-
-    def __init__(self, receipt: SendReceipt) -> None:
-        super().__init__("Session delivery cancelled after the submission settled")
+    def __init__(self, receipt: SendReceipt | None = None) -> None:
+        super().__init__("Session delivery cancelled after the worker claimed the send")
         self.receipt = receipt
 
 

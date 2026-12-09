@@ -562,7 +562,8 @@ class SessionTransport:
         the submission briefly: a settled receipt is honest knowledge and
         travels out (returned, or carried by :class:`SendCancelled` when
         the caller was cancelled); an unsettled submission is classified
-        ambiguous and never reported as cancelled or retried.
+        ambiguous. Cancellation propagates with any known receipt so
+        the adapter can checkpoint the exact attempt before unwinding.
         """
         if self._phase is not _Phase.ACTIVE:
             raise AdapterSendError("Session transport is not ready")
@@ -579,13 +580,11 @@ class SessionTransport:
             try:
                 outcome = await self._drain(future)
             except asyncio.CancelledError:
-                # A cancellation delivered inside the bounded drain
-                # propagates instead of surfacing as a send outcome; the
-                # wait already ended without knowledge, so the outcome is
-                # never classified as a retryable failure.
                 job.abandoned = True
-                job.expire_if_unclaimed()
-                raise
+                if job.expire_if_unclaimed():
+                    raise
+                self.ambiguous_sends += 1
+                raise SendCancelled() from None
             if isinstance(outcome, SendReceipt):
                 # Late but settled: the receipt is a fact, not a failure.
                 self.sends += 1
@@ -618,27 +617,22 @@ class SessionTransport:
             self.ambiguous_sends += 1
             raise AdapterSendError(AMBIGUOUS_SEND_WORDING, transient=False) from None
         except asyncio.CancelledError:
+            if job.expire_if_unclaimed():
+                job.abandoned = True
+                raise
             try:
                 outcome = await self._drain(future)
             except asyncio.CancelledError:
-                # A second cancellation delivered inside the bounded drain
-                # propagates as cancellation: the submission's outcome
-                # stays unknown, never a retryable failure.
                 job.abandoned = True
-                job.expire_if_unclaimed()
-                raise
+                self.ambiguous_sends += 1
+                raise SendCancelled() from None
             if isinstance(outcome, SendReceipt):
                 self.sends += 1
                 raise SendCancelled(outcome) from None
-            if outcome is None:
-                job.abandoned = True
-                if job.expire_if_unclaimed():
-                    raise AdapterSendError(NOT_SUBMITTED_SEND_WORDING) from None
             if outcome is None or isinstance(outcome, SessionClientAmbiguousSend):
+                job.abandoned = True
                 self.ambiguous_sends += 1
-                raise AdapterSendError(
-                    AMBIGUOUS_SEND_WORDING, transient=False
-                ) from None
+                raise SendCancelled() from None
             if isinstance(outcome, _SendNotSubmitted):
                 # The worker retired the queued submission before reaching
                 # it: nothing was sent, so this attempt is not a send.
