@@ -512,6 +512,27 @@ class TestSends:
         # The submission completed on the worker despite the cancellation.
         assert client.send_calls == [(PEER, "cancel me", 5.0)]
 
+    async def test_interrupted_drain_settlement_contract(self):
+        # The interrupted-drain helper reports a receipt only for a future
+        # that settled with one: a pending submission, a cancelled future,
+        # and a settled failure all leave the wait's classification to the
+        # drain, so settled evidence never turns into false uncertainty
+        # and unknown outcomes never turn into false receipts.
+        settled = asyncio.get_running_loop().create_future()
+        settled.set_result(receipt("settled-1"))
+        assert SessionTransport._settled_receipt(settled) == receipt("settled-1")
+
+        failed = asyncio.get_running_loop().create_future()
+        failed.set_exception(SessionClientPermanentError("refused"))
+        assert SessionTransport._settled_receipt(failed) is None
+
+        cancelled = asyncio.get_running_loop().create_future()
+        cancelled.cancel()
+        assert SessionTransport._settled_receipt(cancelled) is None
+
+        pending = asyncio.get_running_loop().create_future()
+        assert SessionTransport._settled_receipt(pending) is None
+
     async def test_send_that_outruns_its_wait_is_ambiguous_never_cancelled(
         self, client, batches
     ):
