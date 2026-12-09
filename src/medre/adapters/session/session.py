@@ -611,6 +611,10 @@ class SessionTransport:
             try:
                 outcome = await self._drain(future)
             except asyncio.CancelledError:
+                receipt = self._settled_receipt(future)
+                if receipt is not None:
+                    self.sends += 1
+                    raise SendCancelled(receipt) from None
                 job.abandoned = True
                 if job.expire_if_unclaimed():
                     raise
@@ -654,6 +658,10 @@ class SessionTransport:
             try:
                 outcome = await self._drain(future)
             except asyncio.CancelledError:
+                receipt = self._settled_receipt(future)
+                if receipt is not None:
+                    self.sends += 1
+                    raise SendCancelled(receipt) from None
                 job.abandoned = True
                 self.ambiguous_sends += 1
                 raise SendCancelled() from None
@@ -704,6 +712,24 @@ class SessionTransport:
             return exc
         except Exception as exc:
             return exc
+
+    @staticmethod
+    def _settled_receipt(future: asyncio.Future) -> SendReceipt | None:
+        """The receipt a job settled with while its drain was cancelled.
+
+        A cancellation that lands between the job's settlement and the
+        drain's resumption interrupts the drain before it can return; the
+        settled evidence still travels out instead of degrading to
+        unknown acceptance.
+        """
+        if future.done() and not future.cancelled():
+            try:
+                result = future.result()
+            except Exception:
+                return None
+            if isinstance(result, SendReceipt):
+                return result
+        return None
 
     # --- stop -----------------------------------------------------------------
 
