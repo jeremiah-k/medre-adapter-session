@@ -421,6 +421,43 @@ class TestBoundedPolling:
         ]
         assert len(gap_warnings) == 1
 
+    async def test_unresolved_gap_is_recorded_before_admission_fails(
+        self, client, batches
+    ):
+        # The gap is a fact about the retrieval window, not about what
+        # admission does with the settled prefix: a cycle whose admission
+        # fails still records the gap counter for its unresolved batch.
+        client.script_poll(0, (message("gap-1"),), last_hash="gap-1", unresolved=1)
+        client.script_poll(0, (message("gap-2"),), last_hash="gap-2", unresolved=1)
+        state = {"fail_once": True}
+
+        async def failing_once(namespace, batch):
+            if state["fail_once"]:
+                state["fail_once"] = False
+                raise RuntimeError("admission storage unavailable")
+            await batches(namespace, batch)
+
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=2.0,
+            connect_timeout_seconds=2.0,
+        )
+        transport = SessionTransport(
+            config,
+            failing_once,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        await wait_until(lambda: transport.ingress_failures >= 1, timeout=5.0)
+        assert transport.unresolved_polls == 1
+        await wait_until(lambda: len(batches.items) >= 1, timeout=5.0)
+        await stop_cleanly(transport)
+        assert transport.unresolved_polls == 2
+        assert transport.ingress_failures == 1
+
     async def test_backoff_jitter_never_exceeds_the_configured_maximum(self):
         config = make_config(
             poll_interval_seconds=0.4,
