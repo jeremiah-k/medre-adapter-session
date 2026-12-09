@@ -264,7 +264,7 @@ class SessionTransport:
         self._thread.start()
         try:
             open_job = self._submit("open", ())
-            self.own_session_id = await asyncio.wait_for(
+            own = await asyncio.wait_for(
                 asyncio.shield(open_job.future),
                 self.config.connect_timeout_seconds,
             )
@@ -278,6 +278,12 @@ class SessionTransport:
             raise AdapterSendError(
                 "Session worker did not start inside connect_timeout_seconds"
             ) from None
+        if self._phase is not _Phase.STARTING:
+            # Stop took ownership while the open was in flight: the open
+            # result must not publish an identity for a transport this
+            # start no longer owns.
+            raise RuntimeError("Session transport startup was interrupted by stop")
+        self.own_session_id = own
         self._transition(_Phase.ACTIVE)
         self._set_state("healthy")
         self._backoff = self.config.poll_interval_seconds

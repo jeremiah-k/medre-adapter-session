@@ -140,6 +140,48 @@ class TestLifecycle:
         await stop_cleanly(transport)
         assert transport.health_snapshot() == "unknown"
 
+    async def test_stop_taking_ownership_interrupts_startup(self, client, batches):
+        # If stop changes the phase while startup waits for the open, a
+        # successful open must not publish the identity: startup exits
+        # through an explicit interrupted path, and the transport stays
+        # retired.
+        import threading
+
+        entered = threading.Event()
+        gate = threading.Event()
+        original_open = client.open
+
+        def gated_open() -> None:
+            entered.set()
+            gate.wait(timeout=5)
+            return original_open()
+
+        client.open = gated_open  # type: ignore[method-assign]
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(),
+            connect_timeout_seconds=2.0,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        starter = asyncio.create_task(transport.start())
+        await wait_until(lambda: entered.is_set(), timeout=5.0)
+        stopper = asyncio.create_task(transport.stop(timeout=2.0))
+        await wait_until(
+            lambda: transport._phase.name == "STOPPING", timeout=5.0
+        )
+        gate.set()
+        with pytest.raises(RuntimeError, match="interrupted by stop"):
+            await starter
+        assert transport.own_session_id is None
+        await stopper
+        assert client.closed.is_set()
+
 
 class TestBoundedPolling:
     async def test_poll_cycle_polls_every_namespace_with_the_owned_cursor(
