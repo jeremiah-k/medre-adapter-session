@@ -7,6 +7,7 @@ in this lane and no network I/O exists.
 
 import asyncio
 import gc
+import logging
 
 import pytest
 from conftest import PEER, make_config
@@ -358,6 +359,67 @@ class TestBoundedPolling:
         await wait_until(lambda: len(client.poll_calls) >= 2, timeout=5.0)
         await wait_until(lambda: transport.diagnostics()["health"] == "healthy")
         await stop_cleanly(transport)
+
+    async def test_unresolved_batch_counts_and_degrades_health(self, client, batches):
+        # A batch that stops at an unresolved record settles normally for
+        # admission, but the poll is counted and the transport reads
+        # degraded until a clean poll clears the wedge.
+        client.script_poll(0, (message("kept-1"),), last_hash="kept-1", unresolved=1)
+        client.script_poll(0, (), last_hash=None)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=1.5,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        await wait_until(lambda: transport.diagnostics()["health"] == "degraded")
+        counts = transport.diagnostics()
+        assert counts["unresolved_polls"] == 1
+        assert transport.health_snapshot() == "degraded"
+        # A clean poll after the record expires restores health.
+        await wait_until(lambda: len(client.poll_calls) >= 2, timeout=5.0)
+        await wait_until(lambda: transport.diagnostics()["health"] == "healthy")
+        await stop_cleanly(transport)
+
+    async def test_unresolved_gap_warns_once_per_namespace(
+        self, client, batches, caplog
+    ):
+        # The gap persists until the record expires from the swarm store,
+        # so the warning marks a namespace's first gap poll instead of
+        # repeating for every poll of the wedged window.
+        client.script_poll(0, (message("kept-1"),), last_hash="kept-1", unresolved=1)
+        client.script_poll(0, (message("kept-2"),), last_hash="kept-2", unresolved=1)
+        client.script_poll(0, (), last_hash=None)
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=1.5,
+        )
+        transport = SessionTransport(
+            config,
+            batches,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        with caplog.at_level(logging.WARNING, logger="medre.adapters.session.session"):
+            await transport.start()
+            await wait_until(lambda: len(client.poll_calls) >= 3, timeout=5.0)
+            await stop_cleanly(transport)
+        gap_warnings = [
+            record
+            for record in caplog.records
+            if record.levelno == logging.WARNING
+            and "unresolved record" in record.getMessage()
+        ]
+        assert len(gap_warnings) == 1
 
     async def test_backoff_jitter_never_exceeds_the_configured_maximum(self):
         config = make_config(

@@ -362,6 +362,7 @@ class SessionAdapter(AdapterContract):
             "polls": counters.get("polls", 0),
             "poll_failures": counters.get("poll_failures", 0),
             "stalled_polls": counters.get("stalled_polls", 0),
+            "unresolved_polls": counters.get("unresolved_polls", 0),
             "sends": counters.get("sends", 0),
             "ambiguous_sends": counters.get("ambiguous_sends", 0),
         }

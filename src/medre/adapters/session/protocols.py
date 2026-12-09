@@ -71,8 +71,11 @@ class PollBatch:
     ``unresolved_count`` reports the bounded gap: records the client could
     not decrypt or parse, starting at the first one (the prefix stops
     there, so the count is 0 or 1). The window re-retrieves until the
-    record expires from the swarm store; the gap is observable in client
-    diagnostics instead of silently skipped.
+    record expires from the swarm store; each poll that stops at an
+    unresolved record advances the transport's ``unresolved_polls``
+    diagnostic counter and reads degraded while the namespace's gap
+    persists, so the gap is observable above the client instead of
+    silently skipped.
     """
 
     messages: tuple[InboundMessage, ...]

@@ -11,8 +11,10 @@
 - Retrieval settles as a bounded ordered prefix: the client drives the raw
   swarm retrieval and classifies each record itself, so a batch and its
   checkpoint never extend past the first record the client cannot decrypt
-  or parse, observed non-text hashes anchor the checkpoint, and the
-  unresolved gap is reported by count.
+  or parse, observed non-text hashes anchor the checkpoint, and each poll
+  that stops at an unresolved record advances the transport's
+  `unresolved_polls` diagnostic and reads degraded until the record
+  expires from the swarm store.
 - First-cut limits: plain text to allowlisted one-to-one peers only. No
   groups, attachments, replies, reactions, read receipts, typing
   indicators, edits, or deletes. No account creation and no live tier; the

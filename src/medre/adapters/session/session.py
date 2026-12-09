@@ -217,9 +217,13 @@ class SessionTransport:
         self.polls = 0
         self.poll_failures = 0
         self.stalled_polls = 0
+        self.unresolved_polls = 0
         self.ingress_failures = 0
         self.sends = 0
         self.ambiguous_sends = 0
+        # Namespaces whose most recent settled poll stopped at an
+        # unresolved record; drives the once-per-gap warning.
+        self._gap_namespaces: set[int] = set()
 
     # --- lifecycle ------------------------------------------------------
 
@@ -442,6 +446,7 @@ class SessionTransport:
     async def _poll_cycle(self) -> float:
         """Poll every configured namespace once; return the next sleep."""
         failure = False
+        gap = False
         for namespace in self.config.namespaces:
             if not self._accepting:
                 return 0.0
@@ -491,11 +496,39 @@ class SessionTransport:
                 self._set_state("degraded")
                 failure = True
                 continue
+            if batch.unresolved_count:
+                # The settled prefix stopped at a record the client could
+                # not resolve: the namespace re-retrieves the window every
+                # cycle until the record expires from the swarm store, so
+                # the wedge reads degraded without backing off.
+                self.unresolved_polls += 1
+                self._note_unresolved_gap(namespace)
+                gap = True
+            else:
+                self._gap_namespaces.discard(namespace)
         if failure:
             return self._backoff_delay()
         self._backoff = self.config.poll_interval_seconds
-        self._set_state("healthy")
+        self._set_state("degraded" if gap else "healthy")
         return self.config.poll_interval_seconds
+
+    def _note_unresolved_gap(self, namespace: int) -> None:
+        """Warn once when a namespace's retrieval window first stops short.
+
+        The gap persists until the record expires from the swarm store,
+        so the warning marks the namespace's first gap poll, not every
+        poll of the wedged window.
+        """
+        if namespace in self._gap_namespaces:
+            return
+        self._gap_namespaces.add(namespace)
+        _logger.warning(
+            "Session namespace %d has an unresolved record at the head of "
+            "its retrieval window: the settled prefix stops before it, "
+            "records behind it wait, and the window re-retrieves until "
+            "the record expires from the swarm store",
+            namespace,
+        )
 
     def _backoff_delay(self) -> float:
         """Bounded exponential backoff with +-25 percent jitter.
@@ -723,6 +756,7 @@ class SessionTransport:
             "polls": self.polls,
             "poll_failures": self.poll_failures,
             "stalled_polls": self.stalled_polls,
+            "unresolved_polls": self.unresolved_polls,
             "ingress_failures": self.ingress_failures,
             "sends": self.sends,
             "ambiguous_sends": self.ambiguous_sends,

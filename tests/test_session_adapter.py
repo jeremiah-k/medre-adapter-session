@@ -403,6 +403,28 @@ class TestAdmissionAndCursors:
         assert harness.checkpoint(0) is None
         await harness.stop()
 
+    async def test_unresolved_gap_is_visible_in_adapter_diagnostics(self, harness):
+        # A record the client cannot settle stops the settled prefix and
+        # wedges the namespace until the record expires; the wedge must be
+        # visible on the diagnostics operators read, not only on the
+        # in-memory batch object.
+        await harness.start()
+        harness.client.script_poll(
+            0, (message("gap-1"),), last_hash="gap-1", unresolved=1
+        )
+        harness.client.script_poll(
+            0, (message("gap-2"),), last_hash="gap-2", unresolved=1
+        )
+        await wait_until(lambda: harness.adapter.diagnostics()["health"] == "degraded")
+        counts = harness.adapter.diagnostics()
+        assert counts["unresolved_polls"] >= 1
+        info = await harness.adapter.health_check()
+        assert info.health == "degraded"
+        # A clean poll after the record expires restores health.
+        harness.client.script_poll(0, (), last_hash=None)
+        await wait_until(lambda: harness.adapter.diagnostics()["health"] == "healthy")
+        await harness.stop()
+
     async def test_unrepresentable_timestamps_do_not_wedge_the_batch(self, harness):
         # An allowlisted peer controls its envelope timestamp; a value
         # outside datetime's range cannot become a canonical event. One

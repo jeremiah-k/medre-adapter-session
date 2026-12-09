@@ -49,9 +49,10 @@ class FakeSessionClient:
         delay: float = 0.0,
         error: Exception | None = None,
         non_text: int = 0,
+        unresolved: int = 0,
     ) -> None:
         self._poll_scripts.setdefault(namespace, []).append(
-            (messages, last_hash, delay, error, non_text)
+            (messages, last_hash, delay, error, non_text, unresolved)
         )
 
     def script_send(
@@ -82,17 +83,20 @@ class FakeSessionClient:
         script = self._poll_scripts.get(namespace)
         if not script:
             return PollBatch(messages=(), last_hash=None)
-        messages, last_hash, delay, error, non_text = script.pop(0)
+        messages, last_hash, delay, error, non_text, unresolved = script.pop(0)
         # The scripted pause blocks the SDK worker thread the same way a
         # slow HTTP request would; the transport classifies the overrun as
         # a stalled poll. A scripted failure settles after the pause just
-        # like a real one.
+        # like a real refusal.
         if delay:
             time.sleep(delay)
         if error is not None:
             raise error
         return PollBatch(
-            messages=messages, last_hash=last_hash, non_text_count=non_text
+            messages=messages,
+            last_hash=last_hash,
+            non_text_count=non_text,
+            unresolved_count=unresolved,
         )
 
     def send(self, peer: str, text: str, timeout_seconds: float) -> SendReceipt:
