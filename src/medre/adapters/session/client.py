@@ -123,10 +123,6 @@ class RealSessionClient(SessionClient):
         with self._bounded_requests(timeout_seconds):
             try:
                 swarm = session.get_our_swarm()
-            except ValueError:
-                raise SessionClientPermanentError(
-                    "the Session client cannot retrieve with its current state"
-                ) from None
             except Exception:
                 raise SessionClientError(
                     "the Session swarm did not answer the retrieval"
@@ -161,9 +157,13 @@ class RealSessionClient(SessionClient):
                 results = session.network.snode_batch_request(
                     snode=snode, requests_list=subrequests
                 )
-            except SessionClientError:
-                raise
+                records = self._retrieved_records(results)
             except Exception:
+                # The pinned SDK caches both the selected node and the list
+                # it draws from. Refresh selection on the next poll, keeping
+                # the adapter's durable cursor intact.
+                session.our_swarm = None
+                session.swarms_cache.pop(session.session_id, None)
                 raise SessionClientError(
                     "the Session swarm did not answer the retrieval"
                 ) from None
@@ -172,7 +172,10 @@ class RealSessionClient(SessionClient):
         non_text = 0
         unresolved = 0
         last_hash: str | None = None
-        for record in self._retrieved_records(results):
+        for record in records:
+            if not isinstance(record, dict):
+                unresolved = 1
+                break
             hash_ = record.get("hash")
             if not isinstance(hash_, str) or not hash_:
                 unresolved = 1
@@ -207,23 +210,17 @@ class RealSessionClient(SessionClient):
         )
 
     @staticmethod
-    def _retrieved_records(results: Any) -> list[dict]:
-        """Extract one namespace's raw records, mirroring the SDK's shaping."""
-        if not isinstance(results, list) or not results:
-            return []
-        result = results[0]
-        if not isinstance(result, dict) or result.get("code") != 200:
-            return []
-        body = result.get("body", "{}")
-        if isinstance(body, str):
-            try:
-                body = json.loads(body)
-            except Exception:
-                body = {}
-        if not isinstance(body, dict):
-            return []
-        messages = body.get("messages", [])
-        return messages if isinstance(messages, list) else []
+    def _retrieved_records(results: Any) -> list[object]:
+        """Distinguish a successful empty inbox from a bad retrieval response."""
+        if isinstance(results, list) and len(results) == 1:
+            result = results[0]
+            if isinstance(result, dict) and result.get("code") == 200:
+                body = result.get("body")
+                if isinstance(body, str):
+                    body = json.loads(body)
+                if isinstance(body, dict) and isinstance(body.get("messages"), list):
+                    return body["messages"]
+        raise SessionClientError("the Session swarm returned an invalid retrieval")
 
     @staticmethod
     def _settle_record(

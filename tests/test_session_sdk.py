@@ -253,6 +253,32 @@ class TestOfflineSwarmContract:
         retrieves = [params for name, params, _ in swarm.requests if name == "retrieve"]
         assert retrieves[-1]["lastHash"] == first.messages[0].hash
 
+    async def test_rejected_retrieval_refreshes_the_cached_swarm(
+        self, swarm, bridge, peer, monkeypatch
+    ):
+        from medre.adapters.session.protocols import SessionClientError
+
+        peer.send(bridge.own_session_id(), "queued text", 30.0)
+        retrieve = swarm._retrieve
+
+        def reject(params):
+            return {"code": 503, "body": {}}
+
+        monkeypatch.setattr(swarm, "_retrieve", reject)
+        with pytest.raises(SessionClientError):
+            bridge.poll(0, "", 30.0)
+
+        monkeypatch.setattr(swarm, "_retrieve", retrieve)
+        batch = bridge.poll(0, "", 30.0)
+        assert [message.body for message in batch.messages] == ["queued text"]
+        lookups = [
+            p
+            for name, p, _ in swarm.requests
+            if name == "get_swarm" and p["pubkey"] == bridge.own_session_id()
+        ]
+        # Peer send, bridge's first lookup, bridge's refresh after failure.
+        assert len(lookups) == 3
+
     async def test_budget_bounds_each_swarm_request(self, swarm, bridge, peer):
         peer.send(bridge.own_session_id(), "bounded", 30.0)
         bridge.poll(0, "", 7.0)
