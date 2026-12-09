@@ -264,6 +264,11 @@ class TestAdmissionAndCursors:
         cursor, metadata_json = harness.checkpoint(0)
         assert cursor == "sw-2"
         assert '"account"' in metadata_json
+        harness.client.script_poll(
+            0, (message("sw-3", body="live text"),), last_hash="sw-3"
+        )
+        await harness.wait_admitted(3)
+        assert harness.seams.admitted[-1][1] == "live"
         await harness.stop()
 
     async def test_cursor_provider_follows_the_committed_checkpoint(self, harness):

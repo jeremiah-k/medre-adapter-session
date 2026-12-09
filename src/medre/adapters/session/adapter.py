@@ -287,6 +287,7 @@ class SessionAdapter(AdapterContract):
         metadata = json.dumps({"account": self._own_id})
         await ctx.commit_checkpoint(self._stream(namespace), last_hash, metadata)
         self._cursors[namespace] = last_hash
+        self._first_use[namespace] = False
 
     def _configured_spelling(self, peer: str) -> str:
         key = peer.lower()
