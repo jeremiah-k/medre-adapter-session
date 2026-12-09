@@ -487,9 +487,11 @@ class SessionTransport:
         future = job.future
         assert future is not None
         try:
-            return await asyncio.wait_for(
+            receipt_ = await asyncio.wait_for(
                 asyncio.shield(future), self.config.send_timeout_seconds
             )
+            self.sends += 1
+            return receipt_
         except TimeoutError:
             outcome = await self._drain(future)
             if isinstance(outcome, SendReceipt):

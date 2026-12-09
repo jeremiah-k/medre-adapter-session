@@ -250,6 +250,10 @@ class TestSends:
         result = await transport.send(PEER, "outbound text")
         assert result == receipt("sent-1")
         assert client.send_calls == [(PEER, "outbound text", 1.5)]
+        # An on-time receipt counts like any settled send path.
+        counts = transport.diagnostics()
+        assert counts["sends"] == 1
+        assert counts["ambiguous_sends"] == 0
         await stop_cleanly(transport)
 
     async def test_send_failure_maps_to_a_send_error(self, client, batches):
