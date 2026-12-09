@@ -453,10 +453,15 @@ class SessionTransport:
         return self.config.poll_interval_seconds
 
     def _backoff_delay(self) -> float:
-        """Bounded exponential backoff with +-25 percent jitter."""
+        """Bounded exponential backoff with +-25 percent jitter.
+
+        The configured maximum bounds the final jittered delay, so jitter
+        can stretch a retry wait above the cap only down to the minimum.
+        """
         delay = min(self._backoff, self.config.poll_max_delay_seconds)
         self._backoff = min(self._backoff * 2, self.config.poll_max_delay_seconds)
-        return max(0.05, delay * self._rng.uniform(0.75, 1.25))
+        jittered = delay * self._rng.uniform(0.75, 1.25)
+        return max(0.05, min(jittered, self.config.poll_max_delay_seconds))
 
     async def _sleep_responsive(self, delay: float) -> None:
         loop = asyncio.get_running_loop()

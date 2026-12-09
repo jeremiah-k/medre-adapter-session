@@ -228,6 +228,18 @@ class TestBoundedPolling:
         await wait_until(lambda: transport.diagnostics()["health"] == "healthy")
         await stop_cleanly(transport)
 
+    async def test_backoff_jitter_never_exceeds_the_configured_maximum(self):
+        config = make_config(
+            poll_interval_seconds=0.4,
+            poll_max_delay_seconds=0.5,
+        )
+        transport = SessionTransport(
+            config, lambda ns, b: None, cursor_provider=lambda ns: ""
+        )
+        transport._backoff = 10.0
+        for _ in range(200):
+            assert transport._backoff_delay() <= 0.5
+
 
 class TestSends:
     async def test_send_returns_the_receipt_and_records_the_budget(
