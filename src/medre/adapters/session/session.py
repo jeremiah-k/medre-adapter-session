@@ -628,10 +628,21 @@ class SessionTransport:
         self._retire.set()
         self._set_state("stopping")
         poll_task = self._poll_task
-        self._poll_task = None
         if poll_task is not None and not poll_task.done():
             poll_task.cancel()
             await asyncio.wait([poll_task], timeout=max(0.0, deadline - loop.time()))
+        if poll_task is not None and not poll_task.done():
+            # Admission is still unwinding past cancellation; shutdown
+            # stays incomplete and the task stays referenced so a later
+            # stop can finish the wait.
+            self._poll_task = poll_task
+            self._transition(_Phase.ABANDONED)
+            self.state = "failed"
+            raise RuntimeError(
+                "Session transport poll cycle is still settling admission; "
+                "the transport retains the poll task until it finishes"
+            )
+        self._poll_task = None
         if self._thread is None or not self._thread.is_alive():
             self._transition(_Phase.STOPPED)
             self.state = "unknown"

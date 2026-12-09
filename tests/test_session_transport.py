@@ -547,6 +547,50 @@ class TestSends:
         await transport.stop(timeout=1.0)
         assert client.opens == 0
 
+    async def test_stop_waits_for_admission_to_unwind(self, client):
+        # A poll batch still being admitted when the stop budget expires
+        # keeps the poll task referenced and the shutdown incomplete; a
+        # later stop finishes the wait once admission has unwound.
+        class SlowUnwind:
+            def __init__(self):
+                self.cancelled = False
+                self.finished = asyncio.Event()
+
+            async def __call__(self, namespace, batch):
+                try:
+                    await asyncio.shield(asyncio.sleep(30))
+                except asyncio.CancelledError:
+                    self.cancelled = True
+                    for _ in range(5):
+                        await asyncio.sleep(0.02)
+                    self.finished.set()
+
+        sink = SlowUnwind()
+        client.script_poll(0, (message("slow-1"),), last_hash="slow-1")
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=2.0,
+            connect_timeout_seconds=2.0,
+        )
+        transport = SessionTransport(
+            config,
+            sink,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        await wait_until(lambda: len(client.poll_calls) >= 1, timeout=5.0)
+        with pytest.raises(RuntimeError, match="settling"):
+            await transport.stop(timeout=0.05)
+        assert transport.health_snapshot() == "failed"
+        await wait_until(lambda: sink.finished.is_set(), timeout=5.0)
+        # A later stop finishes the wait and closes the transport.
+        await transport.stop(timeout=5.0)
+        assert transport.health_snapshot() == "unknown"
+        assert client.closed.is_set()
+
     async def test_abandoned_poll_failure_is_consumed_not_orphaned(
         self, client, batches
     ):
