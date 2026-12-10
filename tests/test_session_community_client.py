@@ -271,6 +271,7 @@ def test_rate_limit_is_a_known_refusal_without_resubmission(room_client, monkeyp
         (503, None, SessionClientAmbiguousSend),
         (201, {"id": 1}, SessionClientAmbiguousSend),
         (201, {"id": 1, "filtered": True}, SessionClientPermanentError),
+        (201, {"id": 1, "filtered": "false"}, SessionClientAmbiguousSend),
     ],
 )
 def test_send_distinguishes_room_refusals_from_unknown_acceptance(

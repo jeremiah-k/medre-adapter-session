@@ -376,7 +376,13 @@ class CommunityClient:
                 or _wire_bytes(row.get("signature"), 64) != signature
             ):
                 raise ValueError
-            if row.get("filtered") is True:
+            filtered = row.get("filtered", False)
+            if filtered is not True and filtered is not False:
+                # The server's answer is not one this contract describes;
+                # claiming acceptance would record evidence for a post the
+                # room may have withheld.
+                raise ValueError
+            if filtered:
                 raise SessionClientPermanentError(
                     "Community server withheld the post under room moderation"
                 )
