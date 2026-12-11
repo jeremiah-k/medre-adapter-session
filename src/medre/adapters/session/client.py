@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import binascii
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from medre.adapters.session.config import SessionConfig, parse_session_id
 from medre.adapters.session.protocols import (
@@ -34,6 +34,9 @@ from medre.adapters.session.protocols import (
 )
 
 __all__ = ["RealSessionClient"]
+
+if TYPE_CHECKING:
+    from .community import CommunityClient
 
 
 class _UnresolvedRecord(Exception):
@@ -92,6 +95,70 @@ class RealSessionClient(SessionClient):
         if self._session is None:
             raise SessionClientPermanentError("the Session client is not open")
         return self._session
+
+    def community(self, invitation: str) -> CommunityClient:
+        """Open a room client using the active account's offline-derived key.
+
+        The caller owns the room client and closes it on the worker before
+        releasing the account.
+        """
+        from .community import CommunityClient, CommunityRoom
+
+        session = self._session
+        if session is None or session.keys is None:
+            raise SessionClientPermanentError("the Session client is not open")
+        return CommunityClient(
+            CommunityRoom.from_url(invitation),
+            session.keys.signing_key,
+            encode=self._encode_community_text,
+            decode=self._decode_community_text,
+            proxy=self._config.proxy,
+        )
+
+    def _encode_community_text(self, text: str, timestamp_ms: int) -> bytes:
+        from session_python.crypto import add_message_padding
+        from session_python.protobuf.signalservice_pb2 import Content
+
+        content = Content()
+        content.dataMessage.body = text
+        content.dataMessage.timestamp = timestamp_ms
+        if self._config.display_name:
+            content.dataMessage.profile.displayName = self._config.display_name
+        return add_message_padding(content.SerializeToString())
+
+    @staticmethod
+    def _decode_community_text(payload: bytes) -> str | None:
+        from google.protobuf.message import DecodeError
+        from session_python.crypto import remove_message_padding
+        from session_python.protobuf.signalservice_pb2 import Content
+
+        try:
+            content = Content.FromString(remove_message_padding(payload))
+        except (DecodeError, ValueError):
+            # The caller verifies the author signature before decoding. An
+            # unreadable post can be skipped without blocking later text.
+            return None
+        if not content.HasField("dataMessage") or not content.IsInitialized():
+            return None
+        message = content.dataMessage
+        if (
+            message.attachments
+            or message.flags
+            or message.expireTimer
+            or content.expirationTimer
+            or any(
+                message.HasField(field)
+                for field in (
+                    "group",
+                    "closedGroupControlMessage",
+                    "openGroupInvitation",
+                    "reaction",
+                    "syncTarget",
+                )
+            )
+        ):
+            return None
+        return message.body if message.body.strip() else None
 
     # --- retrieval ----------------------------------------------------------
 

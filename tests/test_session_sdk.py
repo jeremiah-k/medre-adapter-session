@@ -51,7 +51,7 @@ class TestPins:
         from medre.testing.sdk_contract import declared_sdk_pins
 
         pins = declared_sdk_pins("medre-adapter-session")
-        assert set(pins) == {"session-python"}, pins
+        assert set(pins) == {"session-python", "protobuf", "pynacl", "requests"}, pins
         assert pins["session-python"].version == "1.0.5"
         assert pins["session-python"].specifier == ""
 
@@ -59,7 +59,10 @@ class TestPins:
         pytest.importorskip("packaging")
         from medre.testing.sdk_contract import assert_installed_sdk_pins
 
-        assert_installed_sdk_pins("medre-adapter-session", ["session_python"])
+        assert_installed_sdk_pins(
+            "medre-adapter-session",
+            ["session-python", "protobuf", "pynacl", "requests"],
+        )
 
 
 class TestOfflineSwarmContract:

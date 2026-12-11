@@ -4,8 +4,8 @@ A bounded, text-only prototype of a MEDRE adapter for Session Messenger,
 built on the [`session-python`](https://pypi.org/project/session-python/1.0.5/)
 client library (pinned exactly at 1.0.5, MIT). It carries plain text
 between one dedicated bridge identity and an explicit allowlist of
-one-to-one peer Session IDs — and nothing else. No groups exist on this
-transport; every richer message surface is declared off.
+one-to-one peer Session IDs. See the [Communities design](docs/communities.md)
+for the room protocol client and the work required to enable room routes.
 
 This is a prototype. Whether it becomes a public bridge is a release
 decision that has not been made. Nothing here has been qualified against
@@ -89,12 +89,10 @@ control those core paths.
   checkpoints, transport worker, stalled-poll bound, send classification,
   renderer, fake, registration — runs against a scripted fake client with
   no SDK installed.
-- **Offline SDK tier** (`pytest -m sdk`): the pinned `session-python==1.0.5`
-  client against an in-process fake swarm, network-free by construction.
-  A peer identity encrypts through the SDK's own Session protocol and the
-  bridge identity decrypts through the production path. No socket is ever
-  opened, and no test contacts Session seeds, storage nodes, or file
-  servers.
+- **Offline SDK tier** (`pytest -m sdk`): exercise the pinned
+  `session-python==1.0.5` client against an in-process fake swarm, and check
+  Community HTTP requests and author signatures with synthetic identities.
+  This tier runs without sockets.
 - **Live tier**: not run here. The owner would need to provide (1) a
   dedicated bridge mnemonic from an identity created in the official
   Session app, supplied through the environment override; (2) the
