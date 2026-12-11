@@ -16,10 +16,10 @@ The room server assigns the post ID and sequence and can enforce reading,
 posting and moderation permissions. A successful submission acknowledges server
 acceptance. The client treats lost or unverified submission responses as
 uncertain, so routing can avoid blindly repeating a post. HTTP 429 is a known
-refusal: PySOGS answers every rejected post with it, for throttling and for
-explicit moderation refusals alike, and sends no Retry-After. The adapter
-classifies 429 as a retryable refusal, so core's bounded retry budget owns
-the retry decision.
+refusal for throttled posts and certain moderation refusals, and PySOGS sends
+no Retry-After with it; write-permission failures answer 403 instead. The
+adapter classifies 429 as a retryable refusal and 403 as permanent, so core's
+bounded retry budget owns the retry decision.
 
 The connection uses HTTPS with normal certificate verification, through the
 configured proxy when present and directly otherwise. Plain HTTP is limited
