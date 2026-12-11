@@ -21,6 +21,8 @@ SDK_FREE_MODULES = (
     "medre.adapters.session.plugin",
     "medre.adapters.session.session",
     "medre.adapters.session.stopped_declaration",
+    "medre.adapters.session.community",
+    "medre.adapters.session.adapter",
 )
 
 
@@ -54,7 +56,9 @@ class TestRegistration:
     def test_sdk_free_imports_never_load_the_sdk(self):
         # The default lane runs without session-python installed; a
         # subprocess import of every shared module must succeed and leave
-        # no SDK module behind.
+        # no SDK module behind. community and adapter belong to that
+        # boundary, and the guard refuses the SDK's own dependency
+        # modules (requests, nacl) alongside session_python itself.
         code = "import sys\n"
         for module in SDK_FREE_MODULES:
             code += f"import {module}\n"
@@ -62,6 +66,12 @@ class TestRegistration:
             "assert not [name for name in sys.modules "
             "if name.startswith('session_python')], "
             "'the SDK leaked into an SDK-free import'\n"
+            "assert not [name for name in sys.modules "
+            "if name.startswith('requests')], "
+            "'requests leaked into an SDK-free import'\n"
+            "assert not [name for name in sys.modules "
+            "if name.startswith('nacl')], "
+            "'nacl leaked into an SDK-free import'\n"
             "print('ok')\n"
         )
         result = subprocess.run(
