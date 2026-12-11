@@ -39,12 +39,14 @@ from medre.core.contracts.adapter import AdapterCapabilities
 from medre.core.ingress import IngressProvenance
 from medre.core.supervision.diagnostic_contract import COMMON_DIAGNOSTIC_KEYS
 
+from medre.adapters.session.community import CommunityBatch
 from medre.adapters.session.config import (
     SessionConfig,
+    community_room_key,
     parse_session_id,
     session_id_key,
 )
-from medre.adapters.session.events import message_event
+from medre.adapters.session.events import community_event, message_event
 from medre.adapters.session.profile import CAPABILITIES, VERSION
 from medre.adapters.session.protocols import (
     PollBatch,
@@ -61,6 +63,10 @@ if TYPE_CHECKING:
 BatchSink = Callable[[int, PollBatch], Awaitable[None]]
 #: The adapter-owned durable cursor for one namespace.
 CursorSource = Callable[[int], str]
+#: One verified Community page bridged onto the loop for admission.
+CommunitySink = Callable[[str, CommunityBatch], Awaitable[None]]
+#: The adapter-owned durable sequence for one configured room.
+RoomSequenceSource = Callable[[str], int]
 
 _NO_RECIPIENT_EVIDENCE_NOTE = (
     "stored on the recipient's swarm; recipient delivery is unconfirmed"
@@ -79,7 +85,16 @@ class SessionAdapter(AdapterContract):
         config: SessionConfig,
         *,
         transport_factory: (
-            Callable[[SessionConfig, BatchSink, CursorSource], "SessionTransport"]
+            Callable[
+                [
+                    SessionConfig,
+                    BatchSink,
+                    CursorSource,
+                    CommunitySink,
+                    RoomSequenceSource,
+                ],
+                "SessionTransport",
+            ]
             | None
         ) = None,
     ) -> None:
@@ -96,6 +111,9 @@ class SessionAdapter(AdapterContract):
         self._cursors: dict[int, str] = {}
         self._first_use: dict[int, bool] = {}
         self._checkpoint_metadata: dict[int, str] = {}
+        self._room_sequences: dict[str, int] = {}
+        self._room_first_use: dict[str, bool] = {}
+        self._room_checkpoint_metadata: dict[str, str] = {}
         self._own_id: str | None = None
         self._duplicate_inbound = 0
         self._filtered_inbound = 0
@@ -150,16 +168,52 @@ class SessionAdapter(AdapterContract):
                 self._cursors[namespace] = cursor
                 self._first_use[namespace] = False
                 self._checkpoint_metadata[namespace] = checkpoint.metadata_json
+        # Room sequences: one durable checkpoint per configured room,
+        # bound in its metadata to the room origin, its server key and the
+        # bridge account (verified once the transport reports the identity).
+        for url in self._config.rooms:
+            stream = self._room_stream(url)
+            checkpoint = await ctx.load_checkpoint(stream)
+            if self._start_retired:
+                raise RuntimeError("Session startup was interrupted by stop")
+            if checkpoint is None:
+                self._room_sequences[url] = 0
+                self._room_first_use[url] = True
+            else:
+                try:
+                    metadata = json.loads(checkpoint.metadata_json)
+                    cursor = int(checkpoint.cursor)
+                except (TypeError, ValueError):
+                    raise AdapterPermanentError(
+                        "Invalid Session room checkpoint"
+                    ) from None
+                if cursor < 0 or not isinstance(metadata, dict):
+                    raise AdapterPermanentError(
+                        "Invalid Session room checkpoint cursor"
+                    )
+                self._room_sequences[url] = cursor
+                self._room_first_use[url] = False
+                self._room_checkpoint_metadata[url] = checkpoint.metadata_json
 
         def factory(
             config: SessionConfig, on_batch: BatchSink, cursor_provider: CursorSource
         ) -> SessionTransport:
             build = self._transport_factory or (
-                lambda config, on_batch, cursor_provider: SessionTransport(
-                    config, on_batch, cursor_provider=cursor_provider
+                lambda config, on_batch, cursor_provider, community_sink, room_cursor_provider: SessionTransport(
+                    config,
+                    on_batch,
+                    cursor_provider=cursor_provider,
+                    community_sink=community_sink,
+                    room_cursor_provider=room_cursor_provider,
                 )
             )
-            return build(config, on_batch, cursor_provider)
+            return build(
+                config,
+                on_batch,
+                cursor_provider,
+                self._on_community_batch,
+                self._sequence_for_room,
+            )
 
         transport = factory(
             self._config, self._on_poll_batch, self._cursor_for_namespace
@@ -192,12 +246,18 @@ class SessionAdapter(AdapterContract):
     def _stream(self, namespace: int) -> str:
         return f"session:{self.adapter_id}:ns{namespace}"
 
+    def _room_stream(self, url: str) -> str:
+        return f"session:{self.adapter_id}:room:{community_room_key(url)}"
+
     def _verify_checkpoint_accounts(self) -> None:
         """Refuse to run a checkpoint that belongs to another identity.
 
         The account recorded in a checkpoint is the public Session ID the
         cursors were advanced under; a different identity reusing the same
-        checkpoint stream would misattribute a whole 14-day window.
+        checkpoint stream would misattribute a whole 14-day window. Room
+        checkpoints additionally bind the room origin and its server key:
+        a key change or a reused room token on the same origin must never
+        resume the old sequence.
         """
         own = self._own_id
         if own is None:
@@ -223,6 +283,38 @@ class SessionAdapter(AdapterContract):
                 raise AdapterPermanentError(
                     "Session checkpoint belongs to a different account; "
                     "operator attention is required"
+                )
+        for url in self._config.rooms:
+            if self._room_first_use[url]:
+                continue
+            raw = self._room_checkpoint_metadata.get(url, "{}")
+            try:
+                metadata = json.loads(raw)
+            except (TypeError, ValueError):
+                raise AdapterPermanentError("Invalid Session room checkpoint") from None
+            account = metadata.get("account") if isinstance(metadata, dict) else None
+            try:
+                checkpoint_account = session_id_key(parse_session_id(account))
+            except ValueError:
+                raise AdapterPermanentError(
+                    "Session room checkpoint lacks a valid account identity"
+                ) from None
+            if checkpoint_account != own:
+                raise AdapterPermanentError(
+                    "Session room checkpoint belongs to a different account; "
+                    "operator attention is required"
+                )
+            from .community import CommunityRoom
+
+            room = CommunityRoom.from_url(url)
+            bound_room = metadata.get("room") if isinstance(metadata, dict) else None
+            bound_key = (
+                metadata.get("server_key") if isinstance(metadata, dict) else None
+            )
+            if bound_room != room.origin or bound_key != room.server_key.hex():
+                raise AdapterPermanentError(
+                    "Session room checkpoint is bound to a different room "
+                    "origin or server key; operator attention is required"
                 )
 
     async def _on_poll_batch(self, namespace: int, batch: PollBatch) -> None:
@@ -289,6 +381,80 @@ class SessionAdapter(AdapterContract):
         self._cursors[namespace] = last_hash
         self._first_use[namespace] = False
 
+    async def _on_community_batch(self, url: str, batch: CommunityBatch) -> None:
+        """Admit one verified room page; advance the sequence only when settled.
+
+        Runs on the event loop, called by the transport after one bounded
+        room poll. Every post ends admitted, counted as a duplicate, or
+        filtered; an admission failure propagates so the transport backs
+        off and the page re-retrieves.
+        """
+        ctx = self.ctx
+        if ctx is None or not self._accepting:
+            return
+        room_key = community_room_key(url)
+        configured = self._config.configured_room_spelling(url)
+        self._filtered_inbound += batch.skipped
+        for post in batch.posts:
+            # The room client already skips the bridge's own blinded posts,
+            # legacy unblinded posts and unsigned rows before they surface
+            # here; every post in a settled page is another author's text.
+            if not post.text.strip():
+                self._filtered_inbound += 1
+                continue
+            try:
+                event = community_event(
+                    self.adapter_id,
+                    room_key=room_key,
+                    room_url=configured,
+                    post=post,
+                )
+            except (OverflowError, OSError, ValueError):
+                # A server-controlled timestamp outside datetime's range
+                # cannot become a canonical event. The record is a terminal
+                # malformed observation: counted, never admitted, and never
+                # allowed to wedge the room, so the page keeps settling and
+                # the checkpoint advances past it.
+                self._filtered_inbound += 1
+                continue
+            provenance: IngressProvenance = (
+                "recovered" if self._room_first_use.get(url) else "live"
+            )
+            try:
+                result = await self.admit_inbound(event, provenance)
+            except DuplicateEventError:
+                self._duplicate_inbound += 1
+                continue
+            if result.duplicate:
+                self._duplicate_inbound += 1
+            else:
+                self._admitted_inbound += 1
+        await self._advance_room_checkpoint(url, batch.sequence)
+
+    async def _advance_room_checkpoint(self, url: str, sequence: int) -> None:
+        """Commit the room sequence after the page settled; never past admissions."""
+        ctx = self.ctx
+        if ctx is None or ctx.commit_checkpoint is None:
+            raise AdapterPermanentError("Session durable checkpoints are unavailable")
+        if sequence <= self._room_sequences.get(url, 0):
+            return
+        from .community import CommunityRoom
+
+        room = CommunityRoom.from_url(url)
+        metadata = json.dumps(
+            {
+                "account": self._own_id,
+                "room": room.origin,
+                "server_key": room.server_key.hex(),
+            }
+        )
+        await ctx.commit_checkpoint(self._room_stream(url), str(sequence), metadata)
+        self._room_sequences[url] = sequence
+        self._room_first_use[url] = False
+
+    def _sequence_for_room(self, url: str) -> int:
+        return self._room_sequences.get(url, 0)
+
     def _configured_spelling(self, peer: str) -> str:
         key = peer.lower()
         for address in self._config.peers:
@@ -325,7 +491,6 @@ class SessionAdapter(AdapterContract):
         )
 
     async def deliver(self, result: RenderingResult) -> AdapterHandoffResult:
-        peer = self._destination(result.target_channel)
         text = result.payload.get("text")
         if (
             not isinstance(text, str)
@@ -339,9 +504,18 @@ class SessionAdapter(AdapterContract):
         transport = self._transport
         if transport is None or not self._accepting:
             raise AdapterSendError("Session adapter is not accepting deliveries")
+        target = result.target_channel
+        is_room = self._config.is_room(target)
+        if is_room:
+            destination = self._config.configured_room_spelling(target)
+        else:
+            destination = self._destination(target)
         ctx = self.ctx
         try:
-            receipt = await transport.send(peer, text)
+            if is_room:
+                receipt = await transport.send_community(destination, text)
+            else:
+                receipt = await transport.send(destination, text)
         except SendCancelled as exc:
             # Core can settle an in-progress delivery using exact-attempt
             # feedback. Persist acceptance or uncertainty before unwinding.
@@ -354,7 +528,11 @@ class SessionAdapter(AdapterContract):
                 feedback = (
                     DeferredHandoffCompleted(
                         attempt_provenance=provenance,
-                        handoff=self._handoff(peer, exc.receipt),
+                        handoff=(
+                            self._room_handoff(destination, exc.receipt)
+                            if is_room
+                            else self._handoff(destination, exc.receipt)
+                        ),
                     )
                     if exc.receipt is not None
                     else DeferredHandoffFailed(
@@ -373,7 +551,9 @@ class SessionAdapter(AdapterContract):
                 except Exception:
                     ctx.logger.warning("Session cancelled-send checkpoint failed")
             raise
-        return self._handoff(peer, receipt)
+        if is_room:
+            return self._room_handoff(destination, receipt)
+        return self._handoff(destination, receipt)
 
     @staticmethod
     def _handoff(peer: str, receipt: SendReceipt) -> AdapterHandoffResult:
@@ -382,6 +562,18 @@ class SessionAdapter(AdapterContract):
             native_channel_id=peer,
             confirmation_level="remote_service",
             note=_NO_RECIPIENT_EVIDENCE_NOTE,
+        )
+
+    @staticmethod
+    def _room_handoff(room: str, receipt) -> AdapterHandoffResult:
+        return AdapterHandoffResult(
+            native_message_id=str(receipt.message_id),
+            native_channel_id=room,
+            confirmation_level="remote_service",
+            note=(
+                "the room server accepted the post; recipient read evidence "
+                "is unconfirmed"
+            ),
         )
 
     def _destination(self, target_channel: str | None) -> str:

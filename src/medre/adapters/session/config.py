@@ -81,15 +81,76 @@ def destination_validator(destination: Any) -> None:
         ) from None
 
 
+def community_destination_validator(destination: Any) -> None:
+    """Validate one ``community`` route destination address.
+
+    Pure and SDK-free. The room invitation URL — with its explicit server
+    public key — travels in the destination hash slot, exactly as the
+    operator configures it under ``rooms``; names and extra metadata are
+    rejected so a route can never point at an unnamed or decorated room.
+    """
+    kind = getattr(destination, "kind", None)
+    if kind != "community":
+        raise ValueError("Community destinations must use the 'community' kind")
+    if getattr(destination, "destination_name", None) is not None:
+        raise ValueError("Community destinations carry no destination_name")
+    if getattr(destination, "metadata", None):
+        raise ValueError("Community destinations carry no extra metadata")
+    parse_community_room(destination.destination_hash)
+
+
+def parse_community_room(url: object) -> str:
+    """Validate one configured Community invitation URL, returning it unchanged.
+
+    Configuration keeps the exact operator spelling; comparison uses
+    :func:`community_room_key` over the parsed origin, token and server
+    key, so two spellings of one room can never alias past this key.
+    """
+    if not isinstance(url, str):
+        raise ValueError("expected a Community invitation URL string")
+    from .community import CommunityRoom
+
+    try:
+        CommunityRoom.from_url(url)
+    except ValueError:
+        raise ValueError(
+            "expected a Community invitation URL with a room token and an "
+            "explicit public_key over HTTPS (HTTP only for literal loopback "
+            "addresses), such as 'https://example.org/room?public_key=<64 hex>'"
+        ) from None
+    return url
+
+
+def community_room_key(url: str) -> str:
+    """Stable lowercase identity of one Community room.
+
+    Origin, token and server key fold into one opaque string; it names the
+    adapter's checkpoint stream and the canonical event ID namespace, so a
+    server-key change or a token reuse on the same origin can never be
+    mistaken for the same room.
+    """
+    from .community import CommunityRoom
+
+    room = CommunityRoom.from_url(url)
+    host = urlsplit(room.origin).hostname or ""
+    host = host.replace(":", ".")  # IPv6 literals keep a flat key
+    port = urlsplit(room.origin).port
+    return f"{host}.{port}.{room.token}.{room.server_key.hex()}"
+
+
 @dataclass(frozen=True, slots=True)
 class SessionConfig:
-    """Configuration for one Session bridge account with an explicit peer allowlist.
+    """Configuration for one Session bridge account with an explicit allowlist.
 
     One instance owns one Session identity (the account seed, ``mnemonic``)
-    and serves exactly the allowlisted one-to-one peers; no groups exist on
-    the transport. The mnemonic is a total-identity secret: it is supplied
-    through the ``MEDRE_ADAPTER__SESSION__MNEMONIC`` environment override,
-    never logged, and never stored in plain configuration. ``proxy`` accepts
+    and serves exactly the allowlisted one-to-one peers and the configured
+    Community rooms; no groups exist on the transport. The mnemonic is a
+    total-identity secret: it is supplied through the
+    ``MEDRE_ADAPTER__SESSION__MNEMONIC`` environment override, never
+    logged, and never stored in plain configuration. ``rooms`` lists
+    Community invitation URLs, each carrying its room token and an
+    explicit server public key; plain HTTP is accepted only for literal
+    loopback addresses (local qualification). ``proxy`` accepts
     ``socks5://`` (normalized to remote DNS resolution by the SDK),
     ``socks5h://`` or ``http://``; it is a network option, not the official
     onion-request routing design. ``origin_label`` is the platform-neutral
@@ -104,6 +165,7 @@ class SessionConfig:
     mnemonic: str = field(default="", repr=False)
     display_name: str = "MEDRE"
     peers: tuple[str, ...] = ()
+    rooms: tuple[str, ...] = ()
     proxy: str = field(default="", repr=False)
     namespaces: tuple[int, ...] = (0, 2, 3, 4, 5)
     connect_timeout_seconds: float = 30.0
@@ -139,8 +201,14 @@ class SessionConfig:
         # and the adapter refuses to start without the seed (exactly the
         # Telegram bot_token and IRC SASL password pattern).
         peers = self.peers
-        if not isinstance(peers, tuple) or not peers:
-            raise ValueError("peers must contain at least one Session ID")
+        rooms = self.rooms
+        if not isinstance(peers, tuple) or not isinstance(rooms, tuple):
+            raise ValueError("peers and rooms must be tuples of strings")
+        if not peers and not rooms:
+            raise ValueError(
+                "peers must contain at least one Session ID, or rooms must "
+                "contain at least one Community invitation URL"
+            )
         seen_keys: dict[str, str] = {}
         for peer in peers:
             parse_session_id(peer)
@@ -151,6 +219,16 @@ class SessionConfig:
                     f"{seen_keys[key]} and {peer} both fold to {key}"
                 )
             seen_keys[key] = peer
+        seen_rooms: dict[str, str] = {}
+        for room in rooms:
+            parse_community_room(room)
+            room_id = community_room_key(room)
+            if room_id in seen_rooms:
+                raise ValueError(
+                    "rooms contains the same Community twice: "
+                    f"{seen_rooms[room_id]} and {room} name one room"
+                )
+            seen_rooms[room_id] = room
         if isinstance(self.display_name, bool) or not isinstance(
             self.display_name, str
         ):
@@ -225,12 +303,33 @@ class SessionConfig:
         return self
 
     def is_allowed(self, peer: str) -> bool:
-        """Whether a wire Session ID belongs to the configured allowlist."""
+        """Whether a wire Session ID belongs to the configured peer allowlist."""
         try:
             key = session_id_key(peer)
         except AttributeError:
             return False
         return key in {session_id_key(address) for address in self.peers}
+
+    def is_room(self, url: object) -> bool:
+        """Whether a wire room address belongs to the configured rooms."""
+        if not isinstance(url, str):
+            return False
+        try:
+            wanted = community_room_key(url)
+        except ValueError:
+            return False
+        return any(community_room_key(room) == wanted for room in self.rooms)
+
+    def configured_room_spelling(self, url: str) -> str:
+        """The configured spelling of a wire room address, or the wire form."""
+        try:
+            wanted = community_room_key(url)
+        except ValueError:
+            return url
+        for room in self.rooms:
+            if community_room_key(room) == wanted:
+                return room
+        return url
 
     def startup_info(self) -> dict[str, Any]:
         """Facts this adapter already holds, for core's startup block.
@@ -251,6 +350,7 @@ class SessionConfig:
             [
                 {"name": "display_name", "value": self.display_name},
                 {"name": "peers", "value": ", ".join(self.peers)},
+                {"name": "rooms", "value": ", ".join(self.rooms)},
             ],
         ]
         if self.proxy:

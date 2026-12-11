@@ -10,6 +10,7 @@ from medre.core.events.canonical import CanonicalEvent, NativeRef
 from medre.core.events.kinds import EventKind
 from medre.core.events.metadata import EventMetadata, NativeMetadata
 
+from .community import CommunityPost
 from .config import SAMPLE_PEER
 from .protocols import InboundMessage
 
@@ -93,4 +94,46 @@ def fake_event(adapter_id: str, text: str, timestamp: datetime) -> CanonicalEven
             body=text,
         ),
         timestamp=timestamp,
+    )
+
+
+def community_event(
+    adapter_id: str,
+    *,
+    room_key: str,
+    room_url: str,
+    post: CommunityPost,
+    timestamp: datetime | None = None,
+) -> CanonicalEvent:
+    """Build one canonical text event from one verified Community post.
+
+    The event ID is derived from the room-scoped server post ID — the
+    stable native identity the room server assigns — so a re-retrieved
+    page across a restart resolves to the same identity and durable
+    admission dedupes it. The room URL is the conversation channel; the
+    server-scoped blinded author ID is the transport actor.
+    """
+    native: dict[str, object] = {
+        "schema_version": SCHEMA_VERSION,
+        "room": room_url,
+        "room_key": room_key,
+        "post_id": post.message_id,
+        "posted_ms": post.posted_ms,
+        "author": post.author,
+        "sender": post.author,
+    }
+    return CanonicalEvent(
+        event_id=f"session:{adapter_id}:room:{room_key}:{post.message_id}",
+        event_kind=EventKind.MESSAGE_TEXT,
+        schema_version=SCHEMA_VERSION,
+        timestamp=timestamp or timestamp_from_ms(post.posted_ms),
+        source_adapter=adapter_id,
+        source_transport_id=post.author,
+        source_channel_id=room_url,
+        parent_event_id=None,
+        lineage=(),
+        relations=(),
+        payload={"text": post.text},
+        metadata=EventMetadata(native=NativeMetadata(data={"session": native})),
+        source_native_ref=NativeRef(adapter_id, room_url, str(post.message_id), None),
     )

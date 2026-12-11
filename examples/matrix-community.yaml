@@ -1,0 +1,51 @@
+# MEDRE Example: Matrix <-> Session Communities room bridge
+#
+# Illustrative config for bridging one Matrix room with one configured
+# Session Communities (SOGS) room through the session adapter's `community`
+# destination kind.
+#
+# TEMPLATE PLACEHOLDERS (replace in a private YAML copy, as documented in
+# docs/setup.md; this file cannot be used directly with `medre run`):
+#   MEDRE_HOMESERVER   - Matrix homeserver URL
+#   MEDRE_USER_ID      - bridge bot MXID
+#   MEDRE_ACCESS_TOKEN - bridge bot access token
+#   MEDRE_ROOM_ID      - Matrix room ID
+#   ROOM_URL           - Community invitation URL with the room token and
+#                        an explicit server public key
+#
+# The account seed is never in the file: supply it at runtime through the
+# MEDRE_ADAPTER__SESSION_BRIDGE__MNEMONIC environment override.
+
+runtime:
+  name: matrix-community
+
+storage:
+  backend: sqlite
+
+adapters:
+  matrix:
+    matrix_bridge:
+      homeserver: "https://matrix.example.org"
+      user_id: "@medre:example.org"
+      access_token: "${MEDRE_ACCESS_TOKEN}"
+      room_allowlist:
+        - "!room:example.org"
+      encryption_mode: plaintext
+  session:
+    session_bridge:
+      rooms:
+        - "https://sogs.example.org/interop?public_key=<64 hex characters>"
+
+routes:
+  matrix_community:
+    source_adapters:
+      - matrix_bridge
+    dest_adapters:
+      - session_bridge
+    source_room: "!room:example.org"
+    # The destination is channel-addressed: dest_channel carries the room
+    # invitation URL and must name a configured room exactly.
+    dest_channel: "https://sogs.example.org/interop?public_key=<64 hex characters>"
+    directionality: bidirectional
+    policy:
+      allowed_event_types: [message.created, message.text]

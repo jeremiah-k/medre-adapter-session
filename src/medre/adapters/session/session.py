@@ -34,6 +34,7 @@ import random
 import threading
 from collections.abc import Awaitable, Callable
 from enum import Enum
+from typing import TYPE_CHECKING
 
 from medre.core.contracts.adapter import AdapterPermanentError, AdapterSendError
 
@@ -48,6 +49,9 @@ from medre.adapters.session.protocols import (
     SessionClientPermanentError,
     validate_stop_timeout,
 )
+
+if TYPE_CHECKING:
+    from .community import CommunityReceipt
 
 _logger = logging.getLogger(__name__)
 
@@ -186,6 +190,8 @@ class SessionTransport:
         *,
         client_factory: Callable[[], SessionClient] | None = None,
         cursor_provider: Callable[[int], str] | None = None,
+        community_sink: Callable[[str, object], Awaitable[None]] | None = None,
+        room_cursor_provider: Callable[[str], int] | None = None,
         rng: random.Random | None = None,
         watch_grace_seconds: float = 5.0,
         send_drain_seconds: float = 5.0,
@@ -195,11 +201,22 @@ class SessionTransport:
         ``on_batch`` and ``cursor_provider`` run on the event loop: the
         adapter owns the durable cursors ``cursor_provider`` returns and
         advances them only after :meth:`on_batch` admitted a batch.
+        ``community_sink`` and ``room_cursor_provider`` are the room
+        counterparts: one configured Community room URL at a time, the
+        adapter owning the durable room sequence and advancing it only
+        after :meth:`community_sink` admitted the verified page.
         """
+        if config.rooms and (community_sink is None or room_cursor_provider is None):
+            raise AdapterSendError(
+                "Session rooms require the community admission sink and the "
+                "room sequence cursor provider"
+            )
         self.config = config
         self._on_batch = on_batch
         self._client_factory = client_factory
         self._cursor_provider = cursor_provider or (lambda _ns: "")
+        self._community_sink = community_sink
+        self._room_cursor_provider = room_cursor_provider or (lambda _url: 0)
         self._rng = rng or random.Random()
         self._watch_grace = watch_grace_seconds
         self._send_drain = send_drain_seconds
@@ -324,6 +341,7 @@ class SessionTransport:
     def _worker_main(self) -> None:
         """Serialize every SDK call; retire promptly between jobs."""
         client: SessionClient | None = None
+        room_clients: dict[str, object] = {}
         try:
             while True:
                 try:
@@ -347,12 +365,19 @@ class SessionTransport:
                         client.open()
                         result = client.own_session_id()
                     else:
-                        result = self._run_job(client, job)
+                        result = self._run_job(client, job, room_clients)
                 except Exception as exc:
                     self._settle(job, None, exc)
                 else:
                     self._settle(job, result, None)
         finally:
+            for room_client in room_clients.values():
+                try:
+                    close = getattr(room_client, "close", None)
+                    if close is not None:
+                        close()
+                except Exception:
+                    _logger.warning("Session room client did not close cleanly")
             if client is not None:
                 try:
                     client.close()
@@ -372,7 +397,7 @@ class SessionTransport:
                 # The loop closed during shutdown; nobody is waiting.
                 pass
 
-    def _run_job(self, client: SessionClient, job: _Job):
+    def _run_job(self, client: SessionClient, job: _Job, room_clients: dict):
         if client is None:
             raise AdapterSendError("Session transport is not ready")
         if job.kind == "poll":
@@ -381,7 +406,27 @@ class SessionTransport:
         if job.kind == "send":
             peer, text, timeout = job.args
             return client.send(peer, text, timeout)
+        if job.kind == "community_poll":
+            url, sequence, timeout = job.args
+            return self._room_client(client, room_clients, url).poll(sequence, timeout)
+        if job.kind == "community_send":
+            url, text, timeout = job.args
+            return self._room_client(client, room_clients, url).send(text, timeout)
         raise RuntimeError(f"unknown worker job kind: {job.kind}")
+
+    def _room_client(self, client: SessionClient, room_clients: dict, url: str):
+        """One room client per configured room, built and owned on the worker.
+
+        The room client binds the account's offline-derived signing key, so
+        it lives inside the worker like the account client and is closed by
+        the worker's cleanup, never from the event loop.
+        """
+        existing = room_clients.get(url)
+        if existing is not None:
+            return existing
+        built = client.community(url)
+        room_clients[url] = built
+        return built
 
     def _build_client(self) -> SessionClient:
         if self._client_factory is not None:
@@ -528,6 +573,51 @@ class SessionTransport:
                 gap = True
             else:
                 self._gap_namespaces.discard(namespace)
+        for url in self.config.rooms:
+            if not self._accepting:
+                return 0.0
+            sequence = self._room_cursor_provider(url)
+            self.polls += 1
+            job = self._submit(
+                "community_poll",
+                (url, sequence, self.config.poll_timeout_seconds),
+            )
+            try:
+                batch = await asyncio.wait_for(
+                    asyncio.shield(job.future),
+                    self.config.poll_timeout_seconds + self._watch_grace,
+                )
+            except TimeoutError:
+                self._abandon_job(job)
+                self._stalled_poll = job.future
+                self.stalled_polls += 1
+                self._set_state("degraded")
+                return self._backoff_delay()
+            except asyncio.CancelledError:
+                self._abandon_job(job)
+                raise
+            except Exception:
+                # One unreadable page belongs to this room alone: its
+                # checkpoint stays untouched and the page re-retrieves on
+                # a later cycle; the remaining rooms keep their cycle.
+                self.poll_failures += 1
+                self._set_state("degraded")
+                failure = True
+                continue
+            if batch is None:
+                return 0.0
+            try:
+                await self._community_sink(url, batch)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # An admission failure leaves the room sequence untouched;
+                # the verified page re-retrieves and post-ID dedup absorbs
+                # the posts that were already admitted.
+                self.ingress_failures += 1
+                self._set_state("degraded")
+                failure = True
+                continue
         if failure:
             return self._backoff_delay()
         self._backoff = self.config.poll_interval_seconds
@@ -599,6 +689,40 @@ class SessionTransport:
                 "Session requires an allowlisted peer and nonempty text within the configured byte budget"
             )
         job = self._submit("send", (peer, text, self.config.send_timeout_seconds))
+        return await self._await_submission(job)  # type: ignore[return-value]
+
+    async def send_community(self, room: str, text: str) -> "CommunityReceipt":
+        """Submit one signed room post and await the room receipt.
+
+        The same ownership rules as :meth:`send` apply, with the room
+        receipt in place of the swarm receipt: a settled acceptance names
+        the server-assigned post identity; an uncertain outcome is
+        classified ambiguous and never retried here.
+        """
+        if self._phase is not _Phase.ACTIVE:
+            raise AdapterSendError("Session transport is not ready")
+        if (
+            not self.config.is_room(room)
+            or not isinstance(text, str)
+            or not text.strip()
+            or len(text.encode("utf-8")) > self.config.max_text_bytes
+        ):
+            raise AdapterPermanentError(
+                "Session requires a configured Community room and nonempty "
+                "text within the configured byte budget"
+            )
+        job = self._submit(
+            "community_send", (room, text, self.config.send_timeout_seconds)
+        )
+        return await self._await_submission(job)  # type: ignore[return-value]
+
+    async def _await_submission(self, job: _Job):
+        """Await one claimed send job and classify every settled outcome.
+
+        Shared by peer sends and room posts: the classification and its
+        counters are identical, and a settled receipt of either kind is a
+        fact, never a failure.
+        """
         future = job.future
         assert future is not None
         try:
@@ -616,7 +740,7 @@ class SessionTransport:
                     raise
                 self.ambiguous_sends += 1
                 raise SendCancelled() from None
-            if isinstance(outcome, SendReceipt):
+            if outcome is not None and not isinstance(outcome, BaseException):
                 # Late but settled: the receipt is a fact, not a failure.
                 self.sends += 1
                 return outcome
@@ -657,7 +781,7 @@ class SessionTransport:
                 job.abandoned = True
                 self.ambiguous_sends += 1
                 raise SendCancelled() from None
-            if isinstance(outcome, SendReceipt):
+            if outcome is not None and not isinstance(outcome, BaseException):
                 self.sends += 1
                 raise SendCancelled(outcome) from None
             if outcome is None or isinstance(outcome, SessionClientAmbiguousSend):

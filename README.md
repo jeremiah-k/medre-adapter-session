@@ -4,8 +4,9 @@ A bounded, text-only prototype of a MEDRE adapter for Session Messenger,
 built on the [`session-python`](https://pypi.org/project/session-python/1.0.5/)
 client library (pinned exactly at 1.0.5, MIT). It carries plain text
 between one dedicated bridge identity and an explicit allowlist of
-one-to-one peer Session IDs. See the [Communities design](docs/communities.md)
-for the room protocol client and the work required to enable room routes.
+one-to-one peer Session IDs, and to and from configured Session Communities
+rooms (SOGS). See the [Communities guide](docs/communities.md) for the room
+protocol and its qualification posture.
 
 This is a prototype. Whether it becomes a public bridge is a release
 decision that has not been made. Nothing here has been qualified against
@@ -33,18 +34,24 @@ endpoints, polling cadence, client fingerprint). See
 
 ## What it carries
 
-Plain text, both directions, to allowlisted one-to-one peers only:
+Plain text, both directions, to allowlisted one-to-one peers and to and
+from configured Community rooms:
 
-- **Inbound**: decrypted data messages from allowlisted senders, deduped
-  by swarm message hash. Sync copies of the account's own sends, foreign
-  senders, empty bodies, and non-text traffic (typing indicators, read
-  receipts, unsends, request responses) are dropped and counted in
+- **Inbound (peers)**: decrypted data messages from allowlisted senders,
+  deduped by swarm message hash. Sync copies of the account's own sends,
+  foreign senders, empty bodies, and non-text traffic (typing indicators,
+  read receipts, unsends, request responses) are dropped and counted in
   diagnostics.
+- **Inbound (rooms)**: signature-verified text posts from configured
+  rooms, deduped by the room-scoped server post ID. The bridge's own
+  blinded posts, legacy unblinded posts, moderator whispers, edits,
+  deletes and reaction updates are skipped by the room client and counted.
 - **Outbound**: one rendered text body per delivery, truncated with its
   relay attribution prefix to the configured byte budget. The swarm
   receipt confirms `remote_service` — the message was stored on the
-  recipient's swarm — which is never promoted to recipient delivery or
-  read evidence.
+  recipient's swarm; a room receipt confirms server acceptance — the post
+  was assigned its native identity — and neither is ever promoted to
+  recipient delivery or read evidence.
 
 Everything else stays off: groups, attachments, replies/quotes, reactions,
 read receipts, typing indicators, edits, deletes, avatars, profiles.
@@ -57,6 +64,11 @@ cursors** and advances a checkpoint only after a retrieved batch settles
 as durably admitted, duplicated, filtered, or observed non-text. Event
 identities derive from the swarm message hash, so a restart that re-retrieves
 the 14-day store-and-forward window deduplicates instead of double-delivering.
+Community rooms get the same treatment with one durable sequence
+checkpoint per room, bound in its metadata to the room origin, its server
+key and the bridge account; the checkpoint advances only after a verified
+page settles, and the room-scoped server post ID deduplicates a
+re-retrieved page.
 One poll is bounded by `poll_timeout_seconds` as the swarm request budget;
 a poll that outlives the budget is counted as stalled. The loop remains
 responsive while the worker retains the outstanding blocking call; no

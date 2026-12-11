@@ -29,7 +29,10 @@ repository README lists what a release would have to qualify first.
 3. Copy [the example route](../examples/matrix-session.yaml) into the
    working directory and replace the Matrix homeserver, user and room, and
    the `peers` allowlist with the Session IDs (66 characters, starting
-   `05`) of the bridge's peers. Set each route's
+   `05`) of the bridge's peers — or configure `rooms` with Community
+   invitation URLs, each carrying its room token and an explicit server
+   public key — and set each route's `dest_channel` to the same Session
+   ID or room URL. Set each route's
    `dest_destination.destination_hash` to the same Session ID as its
    destination peer: the example placeholder is not allowlisted, so a
    stale hash refuses every delivery on the route. The allowlist is

@@ -24,9 +24,10 @@ routes:
     dest_adapters:
       - session_bridge
     source_room: "!room:example.org"
-    dest_destination:
-      kind: session_id
-      destination_hash: "05aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    # The destination is channel-addressed: dest_channel carries the peer
+    # Session ID and must match the allowlisted peer exactly; a stale hash
+    # refuses every delivery on the route.
+    dest_channel: "05aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     directionality: bidirectional
     policy:
       allowed_event_types: [message.created, message.text]

@@ -16,9 +16,13 @@ from __future__ import annotations
 import asyncio
 import math
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from .community import CommunityBatch, CommunityReceipt
 
 __all__ = [
+    "CommunityRoomClient",
     "InboundMessage",
     "PollBatch",
     "SendCancelled",
@@ -153,6 +157,48 @@ class SessionClient(Protocol):
     ) -> PollBatch: ...
 
     def send(self, peer: str, text: str, timeout_seconds: float) -> SendReceipt: ...
+
+    def community(self, invitation: str) -> CommunityRoomClient:
+        """Open one room client bound to the account's offline-derived key.
+
+        The caller (the worker) owns the returned client and closes it on
+        the worker before releasing the account. ``invitation`` is a
+        Community invitation URL carrying an explicit server key.
+        """
+        ...
+
+
+@runtime_checkable
+class CommunityRoomClient(Protocol):
+    """Structural contract for one configured Community room client.
+
+    The real room client (``community.CommunityClient``) derives the
+    server-scoped blinded identity from the account key, verifies author
+    signatures on received posts and signs its submissions. Lifecycle
+    rules both sides must honor:
+
+    * Every method runs on the single worker thread, one call at a time;
+      the room client is owned like the account client itself.
+    * ``poll`` reads one ordered update page strictly after ``after``.
+      ``after`` is the adapter-owned durable sequence checkpoint, never a
+      client-internal value. The returned sequence names the last row of
+      the verified page, so the adapter's checkpoint can never skip room
+      content the server still holds.
+    * ``send`` submits one signed post and returns the room receipt; a
+      lost or unverified submission response is classified ambiguous, so
+      the caller owns the retry decision and never blindly repeats.
+    * ``close`` releases the HTTP connection pool; the ``author`` property
+      exposes the server-scoped blinded identity the client posts as.
+    """
+
+    @property
+    def author(self) -> str: ...
+
+    def poll(self, after: int, timeout: float) -> CommunityBatch: ...
+
+    def send(self, text: str, timeout: float) -> CommunityReceipt: ...
+
+    def close(self) -> None: ...
 
 
 def validate_stop_timeout(timeout: float) -> None:

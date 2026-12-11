@@ -5,6 +5,7 @@ import dataclasses
 import pytest
 from conftest import PEER, PEER_OTHER, PEER_UPPER, TEST_MNEMONIC, make_config
 from medre.config.routes import RouteDestinationConfig
+from session_helpers.fake_client import ROOM_URL
 
 from medre.adapters.session.config import (
     MAX_TEXT_BYTES_DEFAULT,
@@ -70,9 +71,12 @@ class TestConfigShape:
         assert config.poll_timeout_seconds == 30.0
         assert config.max_text_bytes == MAX_TEXT_BYTES_DEFAULT
 
-    def test_peers_are_required(self):
+    def test_peers_or_rooms_are_required(self):
         with pytest.raises(ValueError, match="at least one"):
             make_config(peers=()).validate()
+        # A rooms-only configuration is a valid shape: the account can
+        # serve Communities without any one-to-one peer.
+        assert make_config(peers=(), rooms=(ROOM_URL,)).validate().rooms == (ROOM_URL,)
 
     def test_every_peer_must_be_a_session_id(self):
         with pytest.raises(ValueError):
@@ -83,6 +87,51 @@ class TestConfigShape:
             make_config(peers=(PEER, PEER)).validate()
         with pytest.raises(ValueError, match="twice"):
             make_config(peers=(PEER, PEER_UPPER)).validate()
+
+    def test_rooms_accept_invitation_urls_with_explicit_keys(self):
+        config = make_config(peers=(), rooms=(ROOM_URL,)).validate()
+        assert config.rooms == (ROOM_URL,)
+        assert config.is_room(ROOM_URL) is True
+        assert config.is_room("http://127.0.0.1/other?public_key=" + "ee" * 32) is False
+
+    def test_rooms_reject_urls_without_keys_or_bad_shapes(self):
+        for bad in (
+            "https://example.org/room",
+            "http://example.org/room?public_key=" + "ee" * 32,
+            "http://127.0.0.1/room",
+            "not-a-url",
+            42,
+            None,
+        ):
+            with pytest.raises(ValueError):
+                make_config(peers=(), rooms=(bad,)).validate()
+
+    def test_duplicate_rooms_are_rejected(self):
+        other_spelling = "HTTP://127.0.0.1/interop?public_key=" + "EE" * 32
+        with pytest.raises(ValueError, match="twice|one room"):
+            make_config(peers=(), rooms=(ROOM_URL, other_spelling)).validate()
+
+    def test_community_destination_validator_accepts_room_urls(self):
+        from medre.adapters.session.config import community_destination_validator
+
+        assert (
+            community_destination_validator(
+                RouteDestinationConfig(kind="community", destination_hash=ROOM_URL)
+            )
+            is None
+        )
+        with pytest.raises(ValueError):
+            community_destination_validator(
+                RouteDestinationConfig(kind="community", destination_hash=PEER)
+            )
+        with pytest.raises(ValueError):
+            community_destination_validator(
+                RouteDestinationConfig(
+                    kind="community",
+                    destination_hash=ROOM_URL,
+                    destination_name="room",
+                )
+            )
 
     def test_numeric_knobs_are_range_checked(self):
         for name in (

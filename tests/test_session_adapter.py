@@ -30,6 +30,7 @@ from medre.core.supervision.diagnostic_contract import COMMON_DIAGNOSTIC_KEYS
 from session_helpers.async_utils import wait_until
 from session_helpers.fake_client import (
     OWN_ID,
+    ROOM_URL,
     FakeSessionClient,
     message,
     receipt,
@@ -130,12 +131,16 @@ class Harness:
         self.transports: list[SessionTransport] = []
         transport_kwargs = transport_kwargs or {}
 
-        def factory(config, on_batch, cursor_provider):
+        def factory(
+            config, on_batch, cursor_provider, community_sink, room_cursor_provider
+        ):
             transport = SessionTransport(
                 config,
                 on_batch,
                 client_factory=lambda: self.client,
                 cursor_provider=cursor_provider,
+                community_sink=community_sink,
+                room_cursor_provider=room_cursor_provider,
                 rng=__import__("random").Random(7),
                 **transport_kwargs,
             )
@@ -156,6 +161,17 @@ class Harness:
 
     def checkpoint(self, namespace: int):
         return self.seams.checkpoints.get(f"session:session-test:ns{namespace}")
+
+    def room_checkpoint(self, url: str):
+        from medre.adapters.session.config import community_room_key
+
+        return self.seams.checkpoints.get(
+            f"session:session-test:room:{community_room_key(url)}"
+        )
+
+    @property
+    def room(self):
+        return self.client.room_clients[ROOM_URL]
 
 
 @pytest.fixture

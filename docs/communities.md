@@ -1,10 +1,10 @@
 # Session Communities
 
 Session provides one-to-one messages, private groups and server-hosted Communities.
-The MEDRE adapter's configured routes currently support one-to-one text. A
-Community is a chat room on a Session Open Group Server (SOGS), with a native room
-token and post IDs. Its transport and identity rules differ from the Session
-swarm used for one-to-one messages.
+The MEDRE adapter routes one-to-one text and configured Community room text.
+A Community is a chat room on a Session Open Group Server (SOGS), with a
+native room token and post IDs. Its transport and identity rules differ
+from the Session swarm used for one-to-one messages.
 
 ## Community client
 
@@ -39,17 +39,25 @@ request until it exits, including after the caller's wall-clock wait expires.
 
 ## Connecting Communities to routes
 
-Wire the room client to the existing owned worker and give each configured
-room its own address and durable sequence checkpoint. Bind the checkpoint to
-the room, its server key and the bridge account. Choose an explicit first-use
-history policy and advance the sequence only after admissions settle. Use the
-room-scoped server post ID for deduplication. Route only configured rooms and
-preserve the distinction between a refused send, server acceptance and
-uncertain acceptance when a task is cancelled after submission.
+Each configured room has its own address (the invitation URL with the
+explicit server key, accepted as the `community` destination kind) and its
+own durable sequence checkpoint, bound in its metadata to the room origin,
+its server key and the bridge account; a checkpoint bound to a different
+origin, key or account refuses startup. The first use of a room admits its
+retrieved history as `recovered`; the sequence advances only after a
+verified page settles as durably admitted, duplicated or filtered. The
+room-scoped server post ID is the deduplication identity, so a re-retrieved
+page after a restart never double-delivers. Route destinations outside the
+configured rooms are refused. A refused post (HTTP 429 and the explicit
+moderation refusals) surfaces as a permanent failure, an uncertain
+submission response is classified ambiguous and never retried, and a
+cancelled wait reports the settled acceptance through the exact-attempt
+feedback path — completed with the room receipt, or failed with an
+inspect-before-replay error when no acceptance is known.
 
-Qualify the routes with an isolated PySOGS room and an independent official
-client. Verify receipt in each direction, restart without replay, and refusal
-of writes to an unconfigured room. Add reference-server coverage for
+Qualify the routes with an isolated PySOGS room and an independent client.
+Verify receipt in each direction, restart without replay, and refusal of
+writes to an unconfigured room. Add reference-server coverage for
 permissions, throttling, and account or server-key changes before enabling
 Community routes in release configuration.
 

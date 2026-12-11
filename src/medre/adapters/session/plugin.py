@@ -42,6 +42,12 @@ def adapter_spec() -> AdapterSpec:
                 kind="session_id",
                 validator=SymbolRef(f"{package}.config", "destination_validator"),
             ),
+            DestinationSpec(
+                kind="community",
+                validator=SymbolRef(
+                    f"{package}.config", "community_destination_validator"
+                ),
+            ),
         ),
         native_setup_instructions=NativeSetupInstructions(
             title="Session bridge identity and allowlisted peers",
@@ -73,6 +79,7 @@ def adapter_spec() -> AdapterSpec:
         support_endpoint_fields=(
             "display_name",
             "peers",
+            "rooms",
         ),
         support_secret_fields=("mnemonic", "proxy"),
     )
