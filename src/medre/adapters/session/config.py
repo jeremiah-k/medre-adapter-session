@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass, field
 from typing import Any, Self, cast
 from urllib.parse import urlsplit
 
+from medre.config.env import normalize_adapter_id
 from medre.config.errors import ConfigValidationError
 from medre.config.model import GenericAdapterRuntimeConfig
 from medre.core.rendering.attribution import (
     TRUNCATABLE_RELAY_LABELS,
     validate_relay_prefix,
 )
+
+from medre.adapters.session.protocols import is_finite_number
 
 SAMPLE_PEER = "05" + "00" * 32
 
@@ -98,6 +100,19 @@ def community_room_key(url: str) -> str:
     return f"{host}.{port}.{room.token}.{room.server_key.hex()}"
 
 
+def _validated_proxy_port(url: str) -> int | None:
+    """The URL's explicit port, or ``None`` when it omits one.
+
+    ``urlsplit`` raises ``ValueError`` for a non-numeric or out-of-range
+    port, which is the load-time validation the adapter wants. The error
+    never carries the URL because it may carry credentials.
+    """
+    try:
+        return urlsplit(url).port
+    except ValueError as exc:
+        raise ValueError("the proxy URL carries an unusable port") from exc
+
+
 @dataclass(frozen=True, slots=True)
 class SessionConfig:
     """Configuration for one Session bridge account with an explicit allowlist.
@@ -106,7 +121,7 @@ class SessionConfig:
     and serves exactly the allowlisted one-to-one peers and the configured
     Community rooms; no groups exist on the transport. The mnemonic is a
     total-identity secret: it is supplied through the
-    ``MEDRE_ADAPTER__SESSION__MNEMONIC`` environment override, never
+    ``MEDRE_ADAPTER__<INSTANCE>__MNEMONIC`` environment override, never
     logged, and never stored in plain configuration. ``rooms`` lists
     Community invitation URLs, each carrying its room token and an
     explicit server public key; plain HTTP is accepted only for literal
@@ -151,7 +166,8 @@ class SessionConfig:
         if not self.mnemonic:
             raise RuntimeError(
                 "Session requires the account seed mnemonic; supply it through "
-                "the MEDRE_ADAPTER__SESSION__MNEMONIC environment override"
+                f"the MEDRE_ADAPTER__{normalize_adapter_id(self.adapter_id)}__MNEMONIC "
+                "environment override"
             )
 
     def validate(self) -> Self:
@@ -204,6 +220,12 @@ class SessionConfig:
             )
         if self.proxy and PROXY_PATTERN.fullmatch(self.proxy) is None:
             raise ValueError("proxy must be a socks5://, socks5h:// or http:// URL")
+        if self.proxy:
+            # The read raises for a non-numeric or out-of-range port at
+            # load time; ``None`` means the URL omits a port, which stays
+            # valid. The URL never enters the error because it may carry
+            # credentials.
+            _validated_proxy_port(self.proxy)
         namespaces = self.namespaces
         if not isinstance(namespaces, tuple) or not namespaces:
             raise ValueError("namespaces must contain at least one integer")
@@ -229,7 +251,7 @@ class SessionConfig:
             if (
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
-                or not math.isfinite(value)
+                or not is_finite_number(value)
                 or value <= 0
             ):
                 raise ValueError(f"{name} must be a positive finite number")
@@ -331,7 +353,7 @@ class SessionRuntimeConfig(GenericAdapterRuntimeConfig):
     """Runtime wrapper that keeps the account seed out of configuration.
 
     The seed reaches the adapter only through the
-    ``MEDRE_ADAPTER__SESSION__MNEMONIC`` environment override, which core
+    ``MEDRE_ADAPTER__<INSTANCE>__MNEMONIC`` environment override, which core
     applies after loading. A ``mnemonic`` key in a Session YAML block is a
     total-identity secret in plain configuration, so the boundary refuses
     it at load time instead of silently accepting the documented-as-off
@@ -344,14 +366,14 @@ class SessionRuntimeConfig(GenericAdapterRuntimeConfig):
         if isinstance(data, dict) and "mnemonic" in data:
             raise ConfigValidationError(
                 "the account seed must be supplied through the "
-                "MEDRE_ADAPTER__SESSION__MNEMONIC environment override, "
-                "never as a configuration key",
+                f"MEDRE_ADAPTER__{normalize_adapter_id(instance_name)}__MNEMONIC "
+                "environment override, never as a configuration key",
                 transport="session",
                 section_path=f"adapters.session.{instance_name}",
             )
         return cast(
             Self,
-            GenericAdapterRuntimeConfig.from_transport_dict(
+            cls.from_transport_dict(
                 instance_name,
                 data,
                 transport="session",

@@ -19,12 +19,15 @@ repository README lists what a release would have to qualify first.
    ```sh
    python3.12 -m venv .venv
    . .venv/bin/activate
-   python -m pip install "medre==0.3.2" "$ADAPTER_WHEEL"
+   python -m pip install "medre==0.3.2" "$ADAPTER_WHEEL" medre-adapter-matrix
    ```
 
    Installing the wheel installs the pinned SDK (`session-python==1.0.5`)
-   and its dependencies. Use `adapter_kind: fake` configurations to
-   exercise the route without the SDK.
+   and its dependencies. The example route below bridges Matrix and
+   Session, so the Matrix adapter distribution is installed alongside
+   them; the Session wheel does not provide the Matrix side. Use
+   `adapter_kind: fake` configurations to exercise the route without the
+   SDK.
 
 3. Copy [the example route](../examples/matrix-session.yaml) into the
    working directory and replace the Matrix homeserver, user and room, and
@@ -39,6 +42,13 @@ repository README lists what a release would have to qualify first.
    The allowlist is required and exact: messages from any other sender
    are dropped and counted, and deliveries to any other destination are
    refused.
+
+   The Matrix side of the route needs a working Matrix account before the
+   route can start: a homeserver the account can reach, the room listed
+   in `room_allowlist` joined by that account, and the account credential
+   the Matrix adapter requires, supplied per the Matrix adapter's own
+   setup guide. A route whose Matrix adapter cannot authenticate refuses
+   to start even though the Session side is fully configured.
 
 4. Supply the account seed through the environment, never in the config
    file. The token follows the adapter instance name in the route file

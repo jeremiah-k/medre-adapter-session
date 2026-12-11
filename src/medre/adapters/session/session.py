@@ -549,6 +549,16 @@ class SessionTransport:
                 continue
             if batch is None:
                 return 0.0
+            if batch.unresolved_count:
+                # The retrieval gap is a fact about the settled prefix,
+                # independent of what admission does with it: record it
+                # before the batch is admitted, so a failed admission
+                # cannot hide a window that re-retrieves every cycle.
+                self.unresolved_polls += 1
+                self._note_unresolved_gap(namespace)
+                gap = True
+            else:
+                self._gap_namespaces.discard(namespace)
             try:
                 await self._on_batch(namespace, batch)
             except asyncio.CancelledError:
@@ -563,16 +573,6 @@ class SessionTransport:
                 self._set_state("degraded")
                 failure = True
                 continue
-            if batch.unresolved_count:
-                # The settled prefix stopped at a record the client could
-                # not resolve: the namespace re-retrieves the window every
-                # cycle until the record expires from the swarm store, so
-                # the wedge reads degraded without backing off.
-                self.unresolved_polls += 1
-                self._note_unresolved_gap(namespace)
-                gap = True
-            else:
-                self._gap_namespaces.discard(namespace)
         for url in self.config.rooms:
             if not self._accepting:
                 return 0.0
@@ -735,6 +735,10 @@ class SessionTransport:
             try:
                 outcome = await self._drain(future)
             except asyncio.CancelledError:
+                receipt = self._settled_receipt(future)
+                if receipt is not None:
+                    self.sends += 1
+                    raise SendCancelled(receipt) from None
                 job.abandoned = True
                 if job.expire_if_unclaimed():
                     raise
@@ -778,6 +782,10 @@ class SessionTransport:
             try:
                 outcome = await self._drain(future)
             except asyncio.CancelledError:
+                receipt = self._settled_receipt(future)
+                if receipt is not None:
+                    self.sends += 1
+                    raise SendCancelled(receipt) from None
                 job.abandoned = True
                 self.ambiguous_sends += 1
                 raise SendCancelled() from None
@@ -829,6 +837,24 @@ class SessionTransport:
         except Exception as exc:
             return exc
 
+    @staticmethod
+    def _settled_receipt(future: asyncio.Future) -> SendReceipt | None:
+        """The receipt a job settled with while its drain was cancelled.
+
+        A cancellation that lands between the job's settlement and the
+        drain's resumption interrupts the drain before it can return; the
+        settled evidence still travels out instead of degrading to
+        unknown acceptance.
+        """
+        if future.done() and not future.cancelled():
+            try:
+                result = future.result()
+            except Exception:
+                return None
+            if isinstance(result, SendReceipt):
+                return result
+        return None
+
     # --- stop -----------------------------------------------------------------
 
     async def stop(self, timeout: float = 5.0) -> None:
@@ -865,7 +891,12 @@ class SessionTransport:
         self.state = "stopping"
         poll_task = self._poll_task
         if poll_task is not None and not poll_task.done():
-            poll_task.cancel()
+            if not poll_task.cancelling():
+                # A stop retry reaches an already-cancelling poll task:
+                # another cancellation injected mid-unwind could abort an
+                # admission cleanup step, so the first cancellation stands
+                # and the wait below bounds the settle.
+                poll_task.cancel()
             await asyncio.wait([poll_task], timeout=max(0.0, deadline - loop.time()))
         if poll_task is not None and not poll_task.done():
             # Admission is still unwinding past cancellation; shutdown

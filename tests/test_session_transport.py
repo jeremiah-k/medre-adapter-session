@@ -421,6 +421,43 @@ class TestBoundedPolling:
         ]
         assert len(gap_warnings) == 1
 
+    async def test_unresolved_gap_is_recorded_before_admission_fails(
+        self, client, batches
+    ):
+        # The gap is a fact about the retrieval window, not about what
+        # admission does with the settled prefix: a cycle whose admission
+        # fails still records the gap counter for its unresolved batch.
+        client.script_poll(0, (message("gap-1"),), last_hash="gap-1", unresolved=1)
+        client.script_poll(0, (message("gap-2"),), last_hash="gap-2", unresolved=1)
+        state = {"fail_once": True}
+
+        async def failing_once(namespace, batch):
+            if state["fail_once"]:
+                state["fail_once"] = False
+                raise RuntimeError("admission storage unavailable")
+            await batches(namespace, batch)
+
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=2.0,
+            connect_timeout_seconds=2.0,
+        )
+        transport = SessionTransport(
+            config,
+            failing_once,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        await wait_until(lambda: transport.ingress_failures >= 1, timeout=5.0)
+        assert transport.unresolved_polls == 1
+        await wait_until(lambda: len(batches.items) >= 1, timeout=5.0)
+        await stop_cleanly(transport)
+        assert transport.unresolved_polls == 2
+        assert transport.ingress_failures == 1
+
     async def test_backoff_jitter_never_exceeds_the_configured_maximum(self):
         config = make_config(
             poll_interval_seconds=0.4,
@@ -511,6 +548,27 @@ class TestSends:
         await stop_cleanly(transport)
         # The submission completed on the worker despite the cancellation.
         assert client.send_calls == [(PEER, "cancel me", 5.0)]
+
+    async def test_interrupted_drain_settlement_contract(self):
+        # The interrupted-drain helper reports a receipt only for a future
+        # that settled with one: a pending submission, a cancelled future,
+        # and a settled failure all leave the wait's classification to the
+        # drain, so settled evidence never turns into false uncertainty
+        # and unknown outcomes never turn into false receipts.
+        settled = asyncio.get_running_loop().create_future()
+        settled.set_result(receipt("settled-1"))
+        assert SessionTransport._settled_receipt(settled) == receipt("settled-1")
+
+        failed = asyncio.get_running_loop().create_future()
+        failed.set_exception(SessionClientPermanentError("refused"))
+        assert SessionTransport._settled_receipt(failed) is None
+
+        cancelled = asyncio.get_running_loop().create_future()
+        cancelled.cancel()
+        assert SessionTransport._settled_receipt(cancelled) is None
+
+        pending = asyncio.get_running_loop().create_future()
+        assert SessionTransport._settled_receipt(pending) is None
 
     async def test_send_that_outruns_its_wait_is_ambiguous_never_cancelled(
         self, client, batches
@@ -833,6 +891,16 @@ class TestSends:
         await transport.stop(timeout=1.0)
         assert client.opens == 0
 
+    async def test_stop_timeout_rejects_unrepresentable_budgets(self):
+        from medre.adapters.session.protocols import validate_stop_timeout
+
+        with pytest.raises(ValueError):
+            validate_stop_timeout(10**400)
+        with pytest.raises(ValueError):
+            validate_stop_timeout(float("nan"))
+        validate_stop_timeout(0)
+        validate_stop_timeout(5.0)
+
     async def test_stop_waits_for_admission_to_unwind(self, client):
         # A poll batch still being admitted when the stop budget expires
         # keeps the poll task referenced and the shutdown incomplete; a
@@ -873,6 +941,56 @@ class TestSends:
         assert transport.health_snapshot() == "failed"
         await wait_until(lambda: sink.finished.is_set(), timeout=5.0)
         # A later stop finishes the wait and closes the transport.
+        await transport.stop(timeout=5.0)
+        assert transport.health_snapshot() == "unknown"
+        assert client.closed.is_set()
+
+    async def test_stop_retry_leaves_the_cancelling_poll_task_alone(self, client):
+        # A stop retry reaches a poll task whose cancellation is already
+        # unwinding admission; injecting the cancellation again could abort
+        # the cleanup await itself, so the retry only waits.
+        class InterruptibleUnwind:
+            def __init__(self):
+                self.recancelled = False
+                self.proceed = asyncio.Event()
+                self.finished = asyncio.Event()
+
+            async def __call__(self, namespace, batch):
+                try:
+                    await asyncio.shield(asyncio.sleep(30))
+                except asyncio.CancelledError:
+                    try:
+                        await self.proceed.wait()
+                    except asyncio.CancelledError:
+                        self.recancelled = True
+                        raise
+                    self.finished.set()
+
+        sink = InterruptibleUnwind()
+        client.script_poll(0, (message("retry-1"),), last_hash="retry-1")
+        config = make_config(
+            poll_interval_seconds=0.05,
+            poll_max_delay_seconds=0.2,
+            namespaces=(0,),
+            poll_timeout_seconds=2.0,
+            connect_timeout_seconds=2.0,
+        )
+        transport = SessionTransport(
+            config,
+            sink,
+            client_factory=lambda: client,
+            cursor_provider=lambda ns: "",
+        )
+        await transport.start()
+        await wait_until(lambda: len(client.poll_calls) >= 1, timeout=5.0)
+        with pytest.raises(RuntimeError, match="settling"):
+            await transport.stop(timeout=0.05)
+        # The retry finds the task still unwinding and only waits for it.
+        with pytest.raises(RuntimeError, match="settling"):
+            await transport.stop(timeout=0.05)
+        assert not sink.recancelled
+        sink.proceed.set()
+        await wait_until(lambda: sink.finished.is_set(), timeout=5.0)
         await transport.stop(timeout=5.0)
         assert transport.health_snapshot() == "unknown"
         assert client.closed.is_set()

@@ -201,12 +201,24 @@ class CommunityRoomClient(Protocol):
     def close(self) -> None: ...
 
 
+def is_finite_number(value: float) -> bool:
+    """Whether the number converts to a finite float.
+
+    Integers far beyond float range are valid Python numbers but cannot
+    bound a wait; they read as unbounded, not infinite.
+    """
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def validate_stop_timeout(timeout: float) -> None:
     """Reject invalid budgets before changing adapter or session ownership."""
     if (
         isinstance(timeout, bool)
         or not isinstance(timeout, (int, float))
-        or not math.isfinite(timeout)
+        or not is_finite_number(timeout)
         or timeout < 0
     ):
         raise ValueError("Session shutdown timeout must be finite and nonnegative")

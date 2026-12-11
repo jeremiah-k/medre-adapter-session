@@ -149,6 +149,10 @@ class TestConfigShape:
                 make_config(**{name: 0}).validate()
             with pytest.raises(ValueError):
                 make_config(**{name: -1.0}).validate()
+            # An integer too large for a float bounds no wait: it is
+            # rejected as the field's own ValueError, not an overflow.
+            with pytest.raises(ValueError):
+                make_config(**{name: 10**400}).validate()
         with pytest.raises(ValueError):
             make_config(
                 poll_max_delay_seconds=1.0, poll_interval_seconds=2.0
@@ -181,6 +185,25 @@ class TestConfigShape:
         for bad in ("http:///proxy", "socks5://", "http://"):
             with pytest.raises(ValueError, match="host"):
                 make_config(proxy=bad).validate()
+
+    def test_proxy_rejects_an_unusable_port(self):
+        for bad in (
+            "socks5://proxyhost:70000",
+            "http://proxyhost:notaport",
+            "socks5h://proxyhost:-1",
+        ):
+            with pytest.raises(ValueError, match="unusable port") as exc_info:
+                make_config(proxy=bad).validate()
+            # The URL itself may carry credentials and never enters the error.
+            assert "proxyhost" not in str(exc_info.value)
+
+    def test_proxy_accepts_an_explicit_valid_port(self):
+        assert make_config(proxy="socks5://proxyhost:1080").validate().proxy == (
+            "socks5://proxyhost:1080"
+        )
+        assert make_config(proxy="http://proxyhost").validate().proxy == (
+            "http://proxyhost"
+        )
 
     def test_from_dict_builds_a_validated_config(self):
         config = SessionConfig.from_dict(
@@ -234,6 +257,13 @@ class TestSecretHandling:
     def test_validate_credentials_passes_with_a_mnemonic(self):
         make_config().validate_credentials()
 
+    def test_validate_credentials_names_the_instance_override(self):
+        unit = make_config(adapter_id="session_bridge", mnemonic="")
+        with pytest.raises(
+            RuntimeError, match="MEDRE_ADAPTER__SESSION_BRIDGE__MNEMONIC"
+        ):
+            unit.validate_credentials()
+
 
 class TestSeedBoundary:
     """The seed reaches the adapter only through the environment override."""
@@ -242,7 +272,7 @@ class TestSeedBoundary:
         from medre.adapters.session.config import SessionRuntimeConfig
 
         with pytest.raises(
-            Exception, match="MEDRE_ADAPTER__SESSION__MNEMONIC"
+            Exception, match="MEDRE_ADAPTER__SESSION_BRIDGE__MNEMONIC"
         ) as exc_info:
             SessionRuntimeConfig.from_dict(
                 "session_bridge", {"peers": [PEER], "mnemonic": TEST_MNEMONIC}
@@ -258,6 +288,9 @@ class TestSeedBoundary:
         assert wrapper.adapter_id == "session_bridge"
         assert wrapper.enabled is True
         assert wrapper.adapter_kind == "real"
+        # The declared wrapper type is what loads: core consumers type the
+        # value as the generic wrapper, and this subclass satisfies them.
+        assert type(wrapper) is SessionRuntimeConfig
         assert isinstance(wrapper.config, SessionConfig)
         assert wrapper.config.peers == (PEER,)
         assert wrapper.config.mnemonic == ""
@@ -304,7 +337,7 @@ class TestSeedBoundary:
                 "session": {"session_bridge": {"peers": [PEER], "mnemonic": "words"}}
             },
         }
-        with pytest.raises(Exception, match="MEDRE_ADAPTER__SESSION__MNEMONIC"):
+        with pytest.raises(Exception, match="MEDRE_ADAPTER__SESSION_BRIDGE__MNEMONIC"):
             parse_runtime_config(data, paths)
         # The same deployment loads cleanly once the key is gone; the seed
         # then arrives only through the environment override machinery.
