@@ -42,7 +42,7 @@ request until it exits, including after the caller's wall-clock wait expires.
 ## Connecting Communities to routes
 
 Each configured room has its own address (the invitation URL with the
-explicit server key, accepted as the `community` destination kind) and its
+explicit server key, carried in a route's `dest_channel`) and its
 own durable sequence checkpoint, bound in its metadata to the room origin,
 its server key and the bridge account; a checkpoint bound to a different
 origin, key or account refuses startup. The first use of a room admits its

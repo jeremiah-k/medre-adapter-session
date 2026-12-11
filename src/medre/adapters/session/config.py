@@ -59,46 +59,6 @@ def redact_proxy_url(url: str) -> str:
     return f"{split.scheme}://{netloc}"
 
 
-def destination_validator(destination: Any) -> None:
-    """Validate one ``session_id`` route destination address.
-
-    Pure and SDK-free. The 66-character Session ID travels in the
-    destination hash slot; names and extra metadata are rejected so a
-    route can never point at an unnamed or decorated target.
-    """
-    kind = getattr(destination, "kind", None)
-    if kind != "session_id":
-        raise ValueError("Session destinations must use the 'session_id' kind")
-    if getattr(destination, "destination_name", None) is not None:
-        raise ValueError("Session destinations carry no destination_name")
-    if getattr(destination, "metadata", None):
-        raise ValueError("Session destinations carry no extra metadata")
-    try:
-        parse_session_id(destination.destination_hash)
-    except ValueError:
-        raise ValueError(
-            "Session destinations need a destination_hash holding a valid Session ID"
-        ) from None
-
-
-def community_destination_validator(destination: Any) -> None:
-    """Validate one ``community`` route destination address.
-
-    Pure and SDK-free. The room invitation URL — with its explicit server
-    public key — travels in the destination hash slot, exactly as the
-    operator configures it under ``rooms``; names and extra metadata are
-    rejected so a route can never point at an unnamed or decorated room.
-    """
-    kind = getattr(destination, "kind", None)
-    if kind != "community":
-        raise ValueError("Community destinations must use the 'community' kind")
-    if getattr(destination, "destination_name", None) is not None:
-        raise ValueError("Community destinations carry no destination_name")
-    if getattr(destination, "metadata", None):
-        raise ValueError("Community destinations carry no extra metadata")
-    parse_community_room(destination.destination_hash)
-
-
 def parse_community_room(url: object) -> str:
     """Validate one configured Community invitation URL, returning it unchanged.
 
