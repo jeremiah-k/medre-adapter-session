@@ -58,7 +58,7 @@ _TEXT_RENDERER = TextRenderer()
 #: registration follow-up.
 _SESSION_ORIGIN_CODE = "SS"
 
-#: The composed default prefix opens with exactly this tag shape.
+#: The composed default template opens with exactly this tag shape.
 _ORIGIN_TAG = re.compile(r"^\[[A-Z]{2}\] ")
 
 
@@ -66,11 +66,14 @@ def _retag_session_origin(result: PrefixFormatterResult) -> PrefixFormatterResul
     """Rewrite a composed default prefix's tag to Session's own code.
 
     The shared formatter tags a foreign source with its platform's code;
-    Session messages carry ``[SS]`` instead. Untagged prefixes
-    (same-transport or unknown sources) have no tag and pass through
-    unchanged, and explicit custom templates never pass through here.
+    Session messages carry ``[SS]`` instead. The tag is matched against
+    ``template_used``, which opens with the literal composed tag, so
+    sender text that itself starts with a bracket tag is never mistaken
+    for one. Untagged prefixes (same-transport or unknown sources) have
+    no tag and pass through unchanged, and explicit custom templates
+    never pass through here.
     """
-    matched = _ORIGIN_TAG.match(result.rendered_prefix)
+    matched = _ORIGIN_TAG.match(result.template_used)
     if matched is None:
         return result
     session_tag = f"[{_SESSION_ORIGIN_CODE}] "
