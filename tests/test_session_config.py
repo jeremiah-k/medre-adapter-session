@@ -4,7 +4,6 @@ import dataclasses
 
 import pytest
 from conftest import PEER, PEER_OTHER, PEER_UPPER, TEST_MNEMONIC, make_config
-from medre.config.routes import RouteDestinationConfig
 from session_helpers.fake_client import ROOM_URL
 
 from medre.adapters.session.config import (
@@ -33,32 +32,59 @@ class TestAddressValidation:
             with pytest.raises(ValueError):
                 parse_session_id(bad)
 
-    def test_destination_spec_validator_accepts_a_session_id_hash(self):
-        from medre.adapters.session.config import destination_validator
 
-        assert (
-            destination_validator(
-                RouteDestinationConfig(kind="session_id", destination_hash=PEER)
-            )
-            is None
+class TestDestinationAddressing:
+    """Routes address the session adapter through dest_channel alone.
+
+    The adapter declares no structured destination kinds, so the
+    ``session_id`` and ``community`` destination kinds — the
+    destination-hash addressing some earlier examples showed — are
+    refused while the configuration loads, never at delivery time.
+    """
+
+    @staticmethod
+    def _route_data(kind: str, destination_hash: str) -> dict:
+        return {
+            "runtime": {"name": "probe"},
+            "adapters": {"session": {"session_bridge": {"peers": [PEER]}}},
+            "routes": {
+                "session_peer": {
+                    "source_adapters": ["matrix_bridge"],
+                    "dest_adapters": ["session_bridge"],
+                    "source_room": "!room:example.org",
+                    "directionality": "bidirectional",
+                    "policy": {"allowed_event_types": ["message.text"]},
+                    "dest_destination": {
+                        "kind": kind,
+                        "destination_hash": destination_hash,
+                    },
+                }
+            },
+        }
+
+    def _refused_at_load(self, tmp_path, kind: str, destination_hash: str) -> None:
+        from medre.config.errors import ConfigValidationError
+        from medre.config.loader import parse_runtime_config
+        from medre.config.paths import MedrePaths
+
+        paths = MedrePaths(
+            config_dir=tmp_path,
+            config_file=tmp_path / "medre.yaml",
+            state_dir=tmp_path / "state",
+            data_dir=tmp_path / "data",
+            cache_dir=tmp_path / "cache",
+            log_dir=tmp_path / "log",
+            database_path=tmp_path / "state" / "medre.db",
         )
+        with pytest.raises(ConfigValidationError) as exc_info:
+            parse_runtime_config(self._route_data(kind, destination_hash), paths)
+        assert "not a known destination kind" in str(exc_info.value)
 
-    def test_destination_spec_validator_rejects_foreign_kinds_and_names(self):
-        from medre.adapters.session.config import destination_validator
+    def test_a_session_id_destination_kind_is_rejected_at_config_time(self, tmp_path):
+        self._refused_at_load(tmp_path, "session_id", PEER)
 
-        with pytest.raises(ValueError):
-            destination_validator(RouteDestinationConfig(kind="channel"))
-        with pytest.raises(ValueError):
-            destination_validator(
-                RouteDestinationConfig(
-                    kind="session_id",
-                    destination_name=PEER,
-                )
-            )
-        with pytest.raises(ValueError):
-            destination_validator(
-                RouteDestinationConfig(kind="session_id", destination_hash="nope")
-            )
+    def test_a_community_destination_kind_is_rejected_at_config_time(self, tmp_path):
+        self._refused_at_load(tmp_path, "community", ROOM_URL)
 
 
 class TestConfigShape:
@@ -110,28 +136,6 @@ class TestConfigShape:
         other_spelling = "HTTP://127.0.0.1/interop?public_key=" + "EE" * 32
         with pytest.raises(ValueError, match="twice|one room"):
             make_config(peers=(), rooms=(ROOM_URL, other_spelling)).validate()
-
-    def test_community_destination_validator_accepts_room_urls(self):
-        from medre.adapters.session.config import community_destination_validator
-
-        assert (
-            community_destination_validator(
-                RouteDestinationConfig(kind="community", destination_hash=ROOM_URL)
-            )
-            is None
-        )
-        with pytest.raises(ValueError):
-            community_destination_validator(
-                RouteDestinationConfig(kind="community", destination_hash=PEER)
-            )
-        with pytest.raises(ValueError):
-            community_destination_validator(
-                RouteDestinationConfig(
-                    kind="community",
-                    destination_hash=ROOM_URL,
-                    destination_name="room",
-                )
-            )
 
     def test_numeric_knobs_are_range_checked(self):
         for name in (

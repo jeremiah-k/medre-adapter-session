@@ -16,8 +16,10 @@ The room server assigns the post ID and sequence and can enforce reading,
 posting and moderation permissions. A successful submission acknowledges server
 acceptance. The client treats lost or unverified submission responses as
 uncertain, so routing can avoid blindly repeating a post. HTTP 429 is a known
-refusal. PySOGS uses it for throttling and explicit moderation refusals, so
-the caller owns the retry decision.
+refusal for throttled posts and certain moderation refusals, and PySOGS sends
+no Retry-After with it; write-permission failures answer 403 instead. The
+adapter classifies 429 as a retryable refusal and 403 as permanent, so core's
+bounded retry budget owns the retry decision.
 
 The connection uses HTTPS with normal certificate verification, through the
 configured proxy when present and directly otherwise. Plain HTTP is limited
@@ -40,7 +42,7 @@ request until it exits, including after the caller's wall-clock wait expires.
 ## Connecting Communities to routes
 
 Each configured room has its own address (the invitation URL with the
-explicit server key, accepted as the `community` destination kind) and its
+explicit server key, carried in a route's `dest_channel`) and its
 own durable sequence checkpoint, bound in its metadata to the room origin,
 its server key and the bridge account; a checkpoint bound to a different
 origin, key or account refuses startup. The first use of a room admits its
@@ -48,12 +50,15 @@ retrieved history as `recovered`; the sequence advances only after a
 verified page settles as durably admitted, duplicated or filtered. The
 room-scoped server post ID is the deduplication identity, so a re-retrieved
 page after a restart never double-delivers. Route destinations outside the
-configured rooms are refused. A refused post (HTTP 429 and the explicit
-moderation refusals) surfaces as a permanent failure, an uncertain
-submission response is classified ambiguous and never retried, and a
-cancelled wait reports the settled acceptance through the exact-attempt
-feedback path — completed with the room receipt, or failed with an
-inspect-before-replay error when no acceptance is known.
+configured rooms are refused. A throttled post — HTTP 429, which PySOGS also
+answers for other rejected posts — surfaces as a retryable failure and
+retries under core's bounded retry budget; the refusal precedes storage, so
+the retry cannot double-post. An explicit moderation refusal (the server's
+`filtered: true` answer) stays permanent. An uncertain submission response is
+classified ambiguous and never retried, and a cancelled wait reports the
+settled acceptance through the exact-attempt feedback path — completed with
+the room receipt, or failed with an inspect-before-replay error when no
+acceptance is known.
 
 Qualify the routes with an isolated PySOGS room and an independent client.
 Verify receipt in each direction, restart without replay, and refusal of

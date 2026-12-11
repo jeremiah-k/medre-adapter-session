@@ -1,8 +1,8 @@
 # MEDRE Example: Matrix <-> Session Communities room bridge
 #
 # Illustrative config for bridging one Matrix room with one configured
-# Session Communities (SOGS) room through the session adapter's `community`
-# destination kind.
+# Session Communities (SOGS) room through a channel-addressed route
+# (dest_channel carrying the room invitation URL).
 #
 # TEMPLATE PLACEHOLDERS (replace in a private YAML copy, as documented in
 # docs/setup.md; this file cannot be used directly with `medre run`):

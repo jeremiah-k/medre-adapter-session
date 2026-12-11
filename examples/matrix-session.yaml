@@ -25,8 +25,8 @@ routes:
       - session_bridge
     source_room: "!room:example.org"
     # The destination is channel-addressed: dest_channel carries the peer
-    # Session ID and must match the allowlisted peer exactly; a stale hash
-    # refuses every delivery on the route.
+    # Session ID and must match the allowlisted peer exactly; a stale
+    # address refuses every delivery on the route.
     dest_channel: "05aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     directionality: bidirectional
     policy:

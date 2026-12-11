@@ -36,6 +36,7 @@ from session_helpers.fake_client import (
 from test_session_adapter import DurableSeams
 
 from medre.adapters.session.adapter import SessionAdapter
+from medre.adapters.session.community import CommunityPostRefused
 from medre.adapters.session.config import community_room_key
 from medre.adapters.session.session import SessionTransport
 
@@ -300,6 +301,32 @@ class TestRoomDelivery:
         # the text again.
         assert len(harness.room.send_calls) == 1
         assert harness.adapter.diagnostics()["ambiguous_sends"] == 1
+        await harness.stop()
+
+    async def test_throttled_room_post_is_retryable_and_retry_cannot_double_post(
+        self, harness
+    ):
+        # PySOGS answers a throttled post with HTTP 429 and no Retry-After.
+        # The adapter classifies that refusal as a retryable send error, so
+        # core's bounded retry budget re-attempts the delivery; the refusal
+        # precedes storage, so the re-attempt is the only post the room can
+        # hold for this text.
+        await harness.start()
+        await harness.wait_room()
+        harness.room.script_send(
+            error=CommunityPostRefused("Community server refused the post (HTTP 429)")
+        )
+        harness.room.script_send(room_receipt(42))
+        with pytest.raises(AdapterSendError, match="Session send failed") as exc_info:
+            await harness.adapter.deliver(harness.render("throttled once"))
+        assert exc_info.value.transient
+        result = await harness.adapter.deliver(harness.render("throttled once"))
+        assert result.native_message_id == "42"
+        assert result.confirmation_level == "remote_service"
+        assert harness.room.send_calls[0][0] == harness.room.send_calls[1][0]
+        assert harness.sends_recorded() == 2
+        assert harness.adapter.diagnostics()["sends"] == 2
+        assert harness.adapter.diagnostics()["ambiguous_sends"] == 0
         await harness.stop()
 
     async def test_cancelled_room_send_with_receipt_checkpoints_completed(

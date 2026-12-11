@@ -7,22 +7,27 @@ attribution prefix plus text to the target adapter's ``max_text_bytes`` so
 one delivery is always one body, and truncation is reported in rendering
 metadata, never hidden. With the default (unset) ``relay_prefix`` the
 renderer composes the shared attribution prefix from projected source data:
-foreign sources render ``[{origin_code}] {sender}/{origin_label}: `` with
-the ``/{origin_label}`` segment omitted when no origin label resolved.
-Same-transport sources and sources with no projected platform render the
-untagged ``{sender}: ``. An explicitly empty ``relay_prefix`` disables
-attribution entirely; any other string is a strict custom template
-validated by core's shared prefix policy.
+foreign sources render ``[SS] {sender}/{origin_label}: `` with the
+``/{origin_label}`` segment omitted when no origin label resolved. The tag
+is Session's own origin code, supplied by the renderer because core's
+shared origin table has no session entry yet (the adapter is unregistered
+there); same-transport sources and sources with no projected platform
+render the untagged ``{sender}: ``. An explicitly empty ``relay_prefix``
+disables attribution entirely; any other string is a strict custom
+template validated by core's shared prefix policy.
 """
 
 from __future__ import annotations
 
+import re
+from dataclasses import replace as _dataclass_replace
 from typing import TYPE_CHECKING, Any, Mapping
 
 from medre.adapters.metadata import project_source_fields
 from medre.core.events import CanonicalEvent
 from medre.core.rendering.attribution import (
     TRUNCATABLE_RELAY_LABELS,
+    PrefixFormatterResult,
     format_checked_relay_prefix,
     format_default_relay_prefix,
     resolve_relay_attribution,
@@ -45,6 +50,38 @@ if TYPE_CHECKING:
     from .config import SessionConfig
 
 _TEXT_RENDERER = TextRenderer()
+
+#: Session's own two-letter origin code for the default attribution prefix.
+#: Core's shared origin table resolves the tag from the projected source
+#: platform and has no session entry yet, so the renderer supplies Session's
+#: own code in place of the source platform's tag; the table entry is the
+#: registration follow-up.
+_SESSION_ORIGIN_CODE = "SS"
+
+#: The composed default template opens with exactly this tag shape.
+_ORIGIN_TAG = re.compile(r"^\[[A-Z]{2}\] ")
+
+
+def _retag_session_origin(result: PrefixFormatterResult) -> PrefixFormatterResult:
+    """Rewrite a composed default prefix's tag to Session's own code.
+
+    The shared formatter tags a foreign source with its platform's code;
+    Session messages carry ``[SS]`` instead. The tag is matched against
+    ``template_used``, which opens with the literal composed tag, so
+    sender text that itself starts with a bracket tag is never mistaken
+    for one. Untagged prefixes (same-transport or unknown sources) have
+    no tag and pass through unchanged, and explicit custom templates
+    never pass through here.
+    """
+    matched = _ORIGIN_TAG.match(result.template_used)
+    if matched is None:
+        return result
+    session_tag = f"[{_SESSION_ORIGIN_CODE}] "
+    return _dataclass_replace(
+        result,
+        rendered_prefix=session_tag + result.rendered_prefix[matched.end() :],
+        template_used=session_tag + result.template_used[matched.end() :],
+    )
 
 
 class SessionRenderer:
@@ -134,8 +171,8 @@ class SessionRenderer:
                 projected_fields=projected,
             )
             if prefix_template is None:
-                prefix_result = format_default_relay_prefix(
-                    attr, target_platform=self._PLATFORM
+                prefix_result = _retag_session_origin(
+                    format_default_relay_prefix(attr, target_platform=self._PLATFORM)
                 )
             else:
                 prefix_result = format_checked_relay_prefix(

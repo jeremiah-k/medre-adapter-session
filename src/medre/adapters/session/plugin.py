@@ -4,7 +4,6 @@ from medre.adapter_spec import (
     ADAPTER_API_VERSION,
     AdapterSample,
     AdapterSpec,
-    DestinationSpec,
     NativeSetupInstructions,
     NativeSetupStep,
     SymbolRef,
@@ -37,18 +36,12 @@ def adapter_spec() -> AdapterSpec:
         native_namespace_reader=SymbolRef(f"{package}.events", "namespace"),
         versioned_namespace_reader=SymbolRef(f"{package}.events", "versioned"),
         attribution_projector=SymbolRef(f"{package}.events", "attribution"),
-        destinations=(
-            DestinationSpec(
-                kind="session_id",
-                validator=SymbolRef(f"{package}.config", "destination_validator"),
-            ),
-            DestinationSpec(
-                kind="community",
-                validator=SymbolRef(
-                    f"{package}.config", "community_destination_validator"
-                ),
-            ),
-        ),
+        # Routes address this adapter through dest_channel alone: a peer
+        # Session ID or a configured room invitation URL. No structured
+        # destination kinds are declared, so core rejects the session_id
+        # and community dest_destination kinds on a session route at
+        # config time; core's channel kind keeps its own addressing.
+        destinations=(),
         native_setup_instructions=NativeSetupInstructions(
             title="Session bridge identity and allowlisted peers",
             summary=(
