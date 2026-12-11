@@ -1,4 +1,10 @@
-"""Blocking client for configured Session Community rooms."""
+"""Blocking client for configured Session Community rooms.
+
+The room records and invitation-URL parsing are SDK-free: importing this
+module must never import ``requests`` or ``nacl``. The client's SDK
+imports live inside its methods, which only run on the owned worker
+thread where the SDK is installed.
+"""
 
 from __future__ import annotations
 
@@ -11,12 +17,8 @@ from base64 import b64decode, b64encode
 from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import blake2b, sha512
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
-
-import requests
-from nacl import bindings
-from nacl.exceptions import BadSignatureError
-from nacl.signing import SigningKey, VerifyKey
 
 from .config import TEXT_BYTES_LIMIT
 from .protocols import (
@@ -24,6 +26,9 @@ from .protocols import (
     SessionClientError,
     SessionClientPermanentError,
 )
+
+if TYPE_CHECKING:
+    from nacl.signing import SigningKey
 
 _ROOM_PATH = re.compile(r"/([a-zA-Z0-9_-]{1,64})/?")
 _SERVER_QUERY = re.compile(r"public_key=([0-9a-fA-F]{64})")
@@ -160,6 +165,8 @@ class _Blind15:
     """Domain-specific Ed25519 signatures for PySOGS, using libsodium scalars."""
 
     def __init__(self, identity: SigningKey, server_key: bytes) -> None:
+        from nacl import bindings
+
         self._nonce_prefix = sha512(identity.encode()).digest()[32:]
         factor = bindings.crypto_core_ed25519_scalar_reduce(
             blake2b(server_key).digest()
@@ -173,6 +180,8 @@ class _Blind15:
         return "15" + self._public.hex()
 
     def sign(self, payload: bytes) -> bytes:
+        from nacl import bindings
+
         # The nonce derivation includes the blinded public key to keep signing
         # domains separate when one identity posts to different servers.
         nonce = bindings.crypto_core_ed25519_scalar_reduce(
@@ -210,6 +219,8 @@ class CommunityClient:
         decode: Callable[[bytes], str | None],
         proxy: str,
     ) -> None:
+        import requests
+
         self._room = room
         self._key = _Blind15(identity, room.server_key)
         self._encode = encode
@@ -238,6 +249,8 @@ class CommunityClient:
     def _request(
         self, method: str, path: str, body: bytes, expected: int, timeout: float
     ) -> object:
+        import requests
+
         nonce = secrets.token_bytes(16)
         timestamp = str(int(time.time()))
         material = (
@@ -289,6 +302,9 @@ class CommunityClient:
 
     def poll(self, after: int, timeout: float) -> CommunityBatch:
         """Read a strictly ordered update page; the caller owns its cursor."""
+        import requests
+        from nacl.exceptions import BadSignatureError
+
         try:
             sequence = _id(after, minimum=0)
             path = (
@@ -320,6 +336,8 @@ class CommunityClient:
             ) from None
 
     def _post(self, message_id: int, row: dict[str, object]) -> CommunityPost | None:
+        from nacl.signing import VerifyKey
+
         # Never bridge moderator whispers or treat updates as fresh posts.
         if any(
             field in row
@@ -349,6 +367,8 @@ class CommunityClient:
 
     def send(self, text: str, timeout: float) -> CommunityReceipt:
         """Submit one signed room post without replaying uncertain requests."""
+        import requests
+
         try:
             if (
                 not isinstance(text, str)
