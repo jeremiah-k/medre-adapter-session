@@ -33,8 +33,9 @@ repository README lists what a release would have to qualify first.
    invitation URLs, each carrying its room token and an explicit server
    public key — and set each route's `dest_channel` to the same Session
    ID or room URL. `dest_channel` is the only addressing form: the
-   adapter declares no structured destination kinds, so a route that
-   carries `dest_destination` is refused while the configuration loads.
+   adapter declares no structured destination kinds, so the `session_id`
+   and `community` destination kinds are refused while the configuration
+   loads.
    The allowlist is required and exact: messages from any other sender
    are dropped and counted, and deliveries to any other destination are
    refused.

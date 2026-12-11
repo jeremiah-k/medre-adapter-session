@@ -38,8 +38,9 @@ def adapter_spec() -> AdapterSpec:
         attribution_projector=SymbolRef(f"{package}.events", "attribution"),
         # Routes address this adapter through dest_channel alone: a peer
         # Session ID or a configured room invitation URL. No structured
-        # destination kinds are declared, so core rejects any
-        # dest_destination addressing on a session route at config time.
+        # destination kinds are declared, so core rejects the session_id
+        # and community dest_destination kinds on a session route at
+        # config time; core's channel kind keeps its own addressing.
         destinations=(),
         native_setup_instructions=NativeSetupInstructions(
             title="Session bridge identity and allowlisted peers",

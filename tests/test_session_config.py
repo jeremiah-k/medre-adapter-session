@@ -36,10 +36,10 @@ class TestAddressValidation:
 class TestDestinationAddressing:
     """Routes address the session adapter through dest_channel alone.
 
-    The adapter declares no structured destination kinds, so a route
-    carrying ``dest_destination`` — the destination-hash addressing some
-    earlier examples showed — is refused while the configuration loads,
-    never at delivery time.
+    The adapter declares no structured destination kinds, so the
+    ``session_id`` and ``community`` destination kinds — the
+    destination-hash addressing some earlier examples showed — are
+    refused while the configuration loads, never at delivery time.
     """
 
     @staticmethod
