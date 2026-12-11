@@ -99,7 +99,8 @@ async def test_projected_source_renders_origin_code_with_label(
 ):
     renderer = make_renderer(config, monkeypatch)
     result = await render(renderer, render_context(source_origin_label="MatrixRoom"))
-    assert result.metadata["relay_prefix_template"] == "[MA] {sender}/{origin_label}: "
+    assert result.metadata["relay_prefix_template"] == "[SS] {sender}/{origin_label}: "
+    assert result.metadata["relay_prefix_rendered"].startswith("[SS] ")
     assert result.metadata["relay_prefix_rendered"].endswith("River/MatrixRoom: ")
 
 
