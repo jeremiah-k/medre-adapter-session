@@ -110,8 +110,8 @@ async def test_projected_source_renders_origin_code_with_label(
 ):
     renderer = make_renderer(config, monkeypatch)
     result = await render(renderer, render_context(source_origin_label="MatrixRoom"))
-    assert result.metadata["relay_prefix_template"] == "[SS] {sender}/{origin_label}: "
-    assert result.metadata["relay_prefix_rendered"].startswith("[SS] ")
+    assert result.metadata["relay_prefix_template"] == "[MA] {sender}/{origin_label}: "
+    assert result.metadata["relay_prefix_rendered"].startswith("[MA] ")
     assert result.metadata["relay_prefix_rendered"].endswith("River/MatrixRoom: ")
 
 
@@ -126,9 +126,9 @@ async def test_projected_sender_with_tag_like_text_keeps_the_sender_text(
     )
     renderer = make_renderer(config)
     result = await render(renderer, render_context())
-    assert result.payload["text"] == "[SS] [AB] Alice: Hello from Matrix"
-    assert result.metadata["relay_prefix_template"] == "[SS] {sender}: "
-    assert result.metadata["relay_prefix_rendered"] == "[SS] [AB] Alice: "
+    assert result.payload["text"] == "[MA] [AB] Alice: Hello from Matrix"
+    assert result.metadata["relay_prefix_template"] == "[MA] {sender}: "
+    assert result.metadata["relay_prefix_rendered"] == "[MA] [AB] Alice: "
 
 
 async def test_multiline_text_survives_rendering(config, render_context):
