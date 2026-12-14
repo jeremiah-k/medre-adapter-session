@@ -1,8 +1,8 @@
 # Session adapter prototype: bounded text-only first cut
 
 - Add the `medre.adapters.session` package: declarative plugin entry point
-  with the `session_id` destination kind, SDK-free `SessionConfig` with a
-  required peer allowlist and a secret account seed, canonical mapping by
+  with channel-addressed peers and signed Community rooms, SDK-free
+  `SessionConfig` with a peer or room allowlist and a secret account seed, canonical mapping by
   swarm message hash, durable ingress with adapter-owned per-namespace
   cursors and checkpoints, the single-SDK-worker transport with the
   stalled-poll bound and the ambiguous-send classification, the relay
@@ -15,8 +15,9 @@
   that stops at an unresolved record advances the transport's
   `unresolved_polls` diagnostic and reads degraded until the record
   expires from the swarm store.
-- First-cut limits: plain text to allowlisted one-to-one peers only. No
-  groups, attachments, replies, reactions, read receipts, typing
+- First-cut limits: plain text to allowlisted one-to-one peers and
+  configured Community rooms. No private groups, attachments, replies,
+  reactions, read receipts, typing
   indicators, edits, or deletes. No account creation and no live tier; the
   adapter never contacts Session in any test.
 - The transport posture is stated plainly: session-python 1.0.5 makes
