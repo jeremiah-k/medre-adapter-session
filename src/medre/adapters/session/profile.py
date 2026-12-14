@@ -1,15 +1,22 @@
-"""Capability declaration shared by real and fake Session instances.
+"""Default peer-only Session profile and effective per-instance capabilities.
 
-The prototype carries plain text to allowlisted one-to-one peers and
-nothing else: the swarm stores messages for later retrieval (a transport
-fact), every richer surface stays off. Native identity encryption never
-implies secrecy across a bridge, and the direct-transport posture makes no
-anonymity claim, so ``identity_encryption`` stays ``False``.
+Configured Community rooms support signed text; richer message features
+remain unsupported. Swarm storage and room acceptance are service facts,
+not recipient delivery evidence or a promise of bridge confidentiality.
 """
 
+from __future__ import annotations
+
+from dataclasses import replace
 from importlib.metadata import version
+from typing import TYPE_CHECKING
 
 from medre.core.contracts import AdapterCapabilities
+
+from .config import MAX_TEXT_BYTES_DEFAULT
+
+if TYPE_CHECKING:
+    from .config import SessionConfig
 
 VERSION = version("medre-adapter-session")
 CAPABILITIES = AdapterCapabilities(
@@ -29,8 +36,19 @@ CAPABILITIES = AdapterCapabilities(
     topic_rooms=False,
     mesh_routing=False,
     priority_delivery=False,
-    max_text_bytes=None,
+    max_text_bytes=MAX_TEXT_BYTES_DEFAULT,
     max_text_chars=None,
     threads="unsupported",
     typing=False,
 )
+
+
+def capabilities_for(config: SessionConfig) -> AdapterCapabilities:
+    """Describe only the configured conversation kinds and effective byte bound."""
+    return replace(
+        CAPABILITIES,
+        direct_messages=bool(config.peers),
+        channels=bool(config.rooms),
+        topic_rooms=bool(config.rooms),
+        max_text_bytes=config.max_text_bytes,
+    )

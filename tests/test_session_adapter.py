@@ -692,3 +692,18 @@ async def test_checkpoint_account_comparison_is_case_insensitive(harness):
     await harness.start()
     assert harness.adapter._own_id == OWN_ID
     await harness.stop()
+
+
+@pytest.mark.parametrize(
+    "peers,rooms", [((PEER,), ()), ((), (ROOM_URL,)), ((PEER,), (ROOM_URL,))]
+)
+async def test_effective_capabilities_match_configured_conversation_kinds(peers, rooms):
+    adapter = SessionAdapter(make_config(peers=peers, rooms=rooms, max_text_bytes=1024))
+    caps = adapter._capabilities
+    assert caps.direct_messages is bool(peers)
+    assert caps.channels is bool(rooms)
+    assert caps.topic_rooms is bool(rooms)
+    assert caps.max_text_bytes == 1024
+    assert caps.replies == caps.reactions == caps.threads == "unsupported"
+    assert not caps.attachments
+    assert (await adapter.health_check()).capabilities == caps

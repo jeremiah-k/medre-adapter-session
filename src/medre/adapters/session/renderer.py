@@ -47,6 +47,7 @@ if TYPE_CHECKING:
 
 _TEXT_RENDERER = TextRenderer()
 
+
 class SessionRenderer:
     """Renderer for Session peer targets."""
 

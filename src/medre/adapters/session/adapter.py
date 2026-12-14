@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from medre.core.contracts import (
@@ -47,7 +46,7 @@ from medre.adapters.session.config import (
     session_id_key,
 )
 from medre.adapters.session.events import community_event, message_event
-from medre.adapters.session.profile import CAPABILITIES, VERSION
+from medre.adapters.session.profile import VERSION, capabilities_for
 from medre.adapters.session.protocols import (
     PollBatch,
     SendCancelled,
@@ -102,7 +101,7 @@ class SessionAdapter(AdapterContract):
         super().__init__()
         self._config = config.validate()
         self.adapter_id = config.adapter_id
-        self._capabilities: AdapterCapabilities = CAPABILITIES
+        self._capabilities: AdapterCapabilities = capabilities_for(self._config)
         self.ctx: AdapterContext | None = None
         self._transport: SessionTransport | None = None
         self._transport_factory = transport_factory
@@ -485,13 +484,12 @@ class SessionAdapter(AdapterContract):
     async def health_check(self) -> AdapterInfo:
         transport = self._transport
         health = transport.health_snapshot() if transport is not None else "unknown"
-        capabilities = replace(CAPABILITIES, max_text_bytes=self._config.max_text_bytes)
         return AdapterInfo(
             self.adapter_id,
             self.platform,
             self.role,
             VERSION,
-            capabilities,
+            self._capabilities,
             health,
         )
 
