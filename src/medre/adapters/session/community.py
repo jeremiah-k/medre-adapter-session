@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import re
 import secrets
 import time
@@ -138,6 +139,36 @@ class CommunityPostRefused(SessionClientError):
 
 def _b64(value: bytes) -> str:
     return b64encode(value).decode("ascii")
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate Community JSON key")
+        result[key] = value
+    return result
+
+
+def _finite_float(value: str) -> float:
+    result = float(value)
+    if not math.isfinite(result):
+        raise ValueError("non-finite JSON number")
+    return result
+
+
+def _reject_constant(_value: str) -> object:
+    raise ValueError("invalid Community JSON constant")
+
+
+def _decode_response(data: bytes | bytearray) -> object:
+    """Reject ambiguous protocol objects before interpreting a receipt or cursor."""
+    return json.loads(
+        data.decode("utf-8"),
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_constant,
+        parse_float=_finite_float,
+    )
 
 
 def _wire_bytes(value: object, limit: int) -> bytes:
@@ -294,7 +325,7 @@ class CommunityClient:
                     raise ValueError
                 data.extend(part)
             try:
-                return json.loads(data)
+                return _decode_response(data)
             except RecursionError:
                 raise ValueError(
                     "Community response nesting exceeds JSON limits"

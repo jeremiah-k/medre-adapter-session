@@ -33,7 +33,9 @@ own posts, legacy unblinded posts, moderator whispers, edits, and deletes
 without checking their signatures. For candidate text posts, an invalid
 signature rejects the page. Valid signatures let the client skip unreadable,
 unsupported, or oversized content within the 4 MiB HTTP response limit.
-A page exceeding that limit returns no sequence boundary.
+A page exceeding that limit returns no sequence boundary. Responses must be
+UTF-8 JSON without duplicate keys or non-finite numbers; ambiguous objects
+are refused before deriving a cursor or receipt.
 
 The blocking client exposes this boundary to its caller. The request timeout
 covers connection and read inactivity. The worker must own the in-flight
