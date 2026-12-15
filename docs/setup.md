@@ -2,7 +2,7 @@
 
 This guide describes a prototype adapter. The transport carries plain text
 between one dedicated bridge identity and explicitly allowlisted one-to-one
-peers. It has not been qualified against the official Session clients; the
+peers or configured Community rooms. It has not been qualified against the official Session clients; the
 repository README lists what a release would have to qualify first.
 
 1. Create a dedicated bridge identity in the official Session app. Never
@@ -19,29 +19,35 @@ repository README lists what a release would have to qualify first.
    ```sh
    python3.12 -m venv .venv
    . .venv/bin/activate
-   python -m pip install "medre==0.3.2" "$ADAPTER_WHEEL" medre-adapter-matrix
+   python -m pip install "medre>=0.3.2" "$ADAPTER_WHEEL" medre-adapter-matrix
    ```
 
    Installing the wheel installs the pinned SDK (`session-python==1.0.5`)
-   and its dependencies. The example route below bridges Matrix and
-   Session, so the Matrix adapter distribution is installed alongside
-   them; the Session wheel does not provide the Matrix side. Use
-   `adapter_kind: fake` configurations to exercise the route without the
-   SDK.
+   and its dependencies. The `medre` requirement resolves from the package
+   index with the floor this adapter declares in its metadata
+   (`medre>=0.3.2`); pip installs a released core that satisfies it. The
+   example route below bridges Matrix and Session: `medre-adapter-matrix`
+   is a separate distribution installed alongside from the package index —
+   the Session wheel does not provide the Matrix side, and the Matrix
+   adapter's own setup guide covers the account and credential its side of
+   the route needs. Use `adapter_kind: fake` configurations to exercise
+   the route without the SDK.
 
 3. Copy [the example route](../examples/matrix-session.yaml) into the
    working directory and replace the Matrix homeserver, user and room, and
    the `peers` allowlist with the Session IDs (66 characters, starting
    `05`) of the bridge's peers — or configure `rooms` with Community
    invitation URLs, each carrying its room token and an explicit server
-   public key — and set each route's `dest_channel` to the same Session
-   ID or room URL. `dest_channel` is the only addressing form: the
+   public key (the [community example](../examples/matrix-community.yaml)
+   shows that variant) — and set each route's `dest_channel` to the same
+   Session ID or room URL. `dest_channel` is the only addressing form: the
    adapter declares no structured destination kinds, so the `session_id`
    and `community` destination kinds are refused while the configuration
    loads.
-   The allowlist is required and exact: messages from any other sender
-   are dropped and counted, and deliveries to any other destination are
-   refused.
+   Peer messages are admitted only from allowlisted Session IDs. Community
+   posts are admitted from configured rooms after the room-client
+   signature and text filters; room membership is not a peer allowlist.
+   Deliveries to unconfigured peers or rooms are refused.
 
    The Matrix side of the route needs a working Matrix account before the
    route can start: a homeserver the account can reach, the room listed
@@ -70,12 +76,13 @@ repository README lists what a release would have to qualify first.
    medre run --config matrix-session.yaml
    ```
 
-   `medre config check --config matrix-session.yaml` validates the
-   configuration offline first. A swarm receipt (`remote_service`
-   confirmation) proves the message was stored on the recipient's swarm;
-   it is not delivery and not read evidence. Independent receipt by the
-   official app is the only recipient evidence, and it is unqualified for
-   this prototype.
+   Run `medre config check --config matrix-session.yaml` before starting.
+   For a Community route, substitute `matrix-community.yaml` in both
+   commands. A peer swarm receipt (`remote_service`) records storage
+   acceptance; a Community receipt at the same level records room-server
+   post acceptance. Neither proves recipient delivery or reading.
+   Independently observe receipt in an official client before claiming
+   recipient delivery; this prototype has not qualified that boundary.
 
 ## Transport posture
 
