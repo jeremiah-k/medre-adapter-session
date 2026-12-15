@@ -19,15 +19,19 @@ repository README lists what a release would have to qualify first.
    ```sh
    python3.12 -m venv .venv
    . .venv/bin/activate
-   python -m pip install "medre==0.3.2" "$ADAPTER_WHEEL" medre-adapter-matrix
+   python -m pip install "medre>=0.3.2" "$ADAPTER_WHEEL" medre-adapter-matrix
    ```
 
    Installing the wheel installs the pinned SDK (`session-python==1.0.5`)
-   and its dependencies. The example route below bridges Matrix and
-   Session, so the Matrix adapter distribution is installed alongside
-   them; the Session wheel does not provide the Matrix side. Use
-   `adapter_kind: fake` configurations to exercise the route without the
-   SDK.
+   and its dependencies. The `medre` requirement resolves from the package
+   index with the floor this adapter declares in its metadata
+   (`medre>=0.3.2`); pip installs a released core that satisfies it. The
+   example route below bridges Matrix and Session: `medre-adapter-matrix`
+   is a separate distribution installed alongside from the package index —
+   the Session wheel does not provide the Matrix side, and the Matrix
+   adapter's own setup guide covers the account and credential its side of
+   the route needs. Use `adapter_kind: fake` configurations to exercise
+   the route without the SDK.
 
 3. Copy [the example route](../examples/matrix-session.yaml) into the
    working directory and replace the Matrix homeserver, user and room, and
