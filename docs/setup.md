@@ -2,7 +2,7 @@
 
 This guide describes a prototype adapter. The transport carries plain text
 between one dedicated bridge identity and explicitly allowlisted one-to-one
-peers. It has not been qualified against the official Session clients; the
+peers or configured Community rooms. It has not been qualified against the official Session clients; the
 repository README lists what a release would have to qualify first.
 
 1. Create a dedicated bridge identity in the official Session app. Never
@@ -44,9 +44,10 @@ repository README lists what a release would have to qualify first.
    adapter declares no structured destination kinds, so the `session_id`
    and `community` destination kinds are refused while the configuration
    loads.
-   The allowlist is required and exact: messages from any other sender
-   are dropped and counted, and deliveries to any other destination are
-   refused.
+   Peer messages are admitted only from allowlisted Session IDs. Community
+   posts are admitted from configured rooms after the room-client
+   signature and text filters; room membership is not a peer allowlist.
+   Deliveries to unconfigured peers or rooms are refused.
 
    The Matrix side of the route needs a working Matrix account before the
    route can start: a homeserver the account can reach, the room listed
@@ -75,12 +76,13 @@ repository README lists what a release would have to qualify first.
    medre run --config matrix-session.yaml
    ```
 
-   `medre config check --config matrix-session.yaml` validates the
-   configuration offline first. A swarm receipt (`remote_service`
-   confirmation) proves the message was stored on the recipient's swarm;
-   it is not delivery and not read evidence. Independent receipt by the
-   official app is the only recipient evidence, and it is unqualified for
-   this prototype.
+   Run `medre config check --config matrix-session.yaml` before starting.
+   For a Community route, substitute `matrix-community.yaml` in both
+   commands. A peer swarm receipt (`remote_service`) records storage
+   acceptance; a Community receipt at the same level records room-server
+   post acceptance. Neither proves recipient delivery or reading.
+   Independently observe receipt in an official client before claiming
+   recipient delivery; this prototype has not qualified that boundary.
 
 ## Transport posture
 
