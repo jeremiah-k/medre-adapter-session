@@ -38,8 +38,9 @@ repository README lists what a release would have to qualify first.
    the `peers` allowlist with the Session IDs (66 characters, starting
    `05`) of the bridge's peers — or configure `rooms` with Community
    invitation URLs, each carrying its room token and an explicit server
-   public key — and set each route's `dest_channel` to the same Session
-   ID or room URL. `dest_channel` is the only addressing form: the
+   public key (the [community example](../examples/matrix-community.yaml)
+   shows that variant) — and set each route's `dest_channel` to the same
+   Session ID or room URL. `dest_channel` is the only addressing form: the
    adapter declares no structured destination kinds, so the `session_id`
    and `community` destination kinds are refused while the configuration
    loads.
