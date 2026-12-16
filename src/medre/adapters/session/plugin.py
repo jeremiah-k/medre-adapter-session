@@ -3,8 +3,6 @@
 from medre.adapter_spec import (
     AdapterSample,
     AdapterSpec,
-    NativeSetupInstructions,
-    NativeSetupStep,
     SymbolRef,
 )
 
@@ -42,31 +40,11 @@ def adapter_spec() -> AdapterSpec:
         # and community dest_destination kinds on a session route at
         # config time; core's channel kind keeps its own addressing.
         destinations=(),
-        native_setup_instructions=NativeSetupInstructions(
-            title="Session bridge identity and allowlisted peers",
-            summary=(
-                "Create a dedicated bridge identity in the official Session "
-                "app (never reuse a personal identity), exchange messages "
-                "once with each allowlisted peer so both sides hold the "
-                "conversation, and supply the identity's 13-word mnemonic "
-                "through the bridge environment as "
-                "MEDRE_ADAPTER__SESSION__MNEMONIC — replace SESSION with "
-                "this adapter's instance token when the configured instance "
-                "is named differently. The mnemonic is the "
-                "account's total-identity secret: it is never stored in "
-                "configuration, never logged, and never created by the "
-                "adapter."
-            ),
-            steps=(
-                NativeSetupStep(
-                    "medre run --config matrix-session.yaml",
-                    "Start the route after following the adapter setup guide and checking the configuration.",
-                    "Verify the route with a text message from each side; "
-                    "swarm storage proves transport hand-off only and never "
-                    "recipient delivery or read evidence.",
-                ),
-            ),
-        ),
+        # Session provisioning happens in the official Session app, and the
+        # connection settings (peers, rooms, proxy) are provider-owned YAML:
+        # no native_setup_fields and no informational journey are declared,
+        # so core's native setup reports no provider-declared prompts and
+        # defers to the adapter's setup guide.
         sample_config=SymbolRef(f"{package}.plugin", "sample_config"),
         stopped_state_declaration=SymbolRef(
             f"{package}.stopped_declaration", "declaration"

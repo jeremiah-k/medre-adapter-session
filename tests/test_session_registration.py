@@ -39,9 +39,8 @@ class TestRegistration:
             "assert spec.support_secret_fields == ('mnemonic', 'proxy')\n"
             "assert spec.support_endpoint_fields == ('display_name', 'peers', 'rooms')\n"
             "assert spec.destinations == ()\n"
-            "assert spec.native_setup_instructions is not None\n"
-            "assert 'MEDRE_ADAPTER__SESSION__MNEMONIC' in "
-            "spec.native_setup_instructions.summary\n"
+            "assert spec.native_setup_fields == ()\n"
+            "assert spec.native_setup_instructions is None\n"
             "print('ok')\n"
         )
         result = subprocess.run(
