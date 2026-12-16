@@ -111,3 +111,5 @@ official clients' metadata resistance must not use it.
   budget including the attribution prefix.
 - `namespaces` (default `[0, 2, 3, 4, 5]`): the swarm namespaces polled,
   each with its own durable cursor.
+
+For first-release acceptance, see [Session qualification](qualification.md).
