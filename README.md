@@ -137,6 +137,14 @@ All of the following are unqualified in this prototype:
    differs from an official client, and whether that difference is
    acceptable for a public bridge at all.
 
+## Examples
+
+Complete reference configurations pairing Session with the other transports
+live in [bridge configuration examples](examples/README.md), including the
+Matrix pairings
+[examples/matrix-session.yaml](examples/matrix-session.yaml) and
+[examples/matrix-community.yaml](examples/matrix-community.yaml).
+
 ## Development
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for package tests and release
