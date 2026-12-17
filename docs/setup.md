@@ -209,6 +209,9 @@ prefer editing a full example over the guided commands; copy one into a
 private file and replace its placeholders (it cannot be used directly with
 `medre run`). The guided flow above does not need them.
 
+The [examples index](../examples/README.md) lists every pairing, including
+one-to-one mesh files and larger multi-adapter reference configurations.
+
 ## Transport posture
 
 The pinned library makes direct storage-node RPCs with certificate

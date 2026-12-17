@@ -1,0 +1,26 @@
+runtime:
+  name: meshcore-session
+
+storage:
+  backend: sqlite
+
+adapters:
+  meshcore:
+    meshcore_radio:
+      connection_type: tcp
+      host: 192.168.1.100
+      origin_label: MeshCore
+  session:
+    session_bridge:
+      peers:
+        ["05aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+
+routes:
+  meshcore_session:
+    source_adapters: [meshcore_radio]
+    dest_adapters: [session_bridge]
+    source_channel: "0"
+    dest_channel: "05aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    directionality: bidirectional
+    policy:
+      allowed_event_types: [message.created, message.text]

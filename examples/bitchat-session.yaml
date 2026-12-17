@@ -1,0 +1,25 @@
+runtime:
+  name: bitchat-session
+
+storage:
+  backend: sqlite
+
+adapters:
+  bitchat:
+    nearby:
+      connection_type: subprocess
+      backend_command: [/opt/litchat/litchat, --headless-mesh]
+  session:
+    session_bridge:
+      peers:
+        ["05aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+
+routes:
+  bitchat_session:
+    source_adapters: [nearby]
+    dest_adapters: [session_bridge]
+    source_channel: "#mesh"
+    dest_channel: "05aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    directionality: bidirectional
+    policy:
+      allowed_event_types: [message.created, message.text]
